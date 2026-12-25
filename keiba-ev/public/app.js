@@ -244,7 +244,7 @@ async function scan() {
     scanAt = Date.now() + RETRY_SECONDS * 1000;
   }
   scanning = false;
-  scanAt = Math.max(scanAt, Date.now() + (others.every((r) => state.boards.has(raceId(r))) ? 5000 : 500));
+  scanAt = Math.max(scanAt, Date.now() + (others.every((r) => state.boards.has(raceId(r))) ? 5000 : 1500));
   render();
 }
 

@@ -89,12 +89,13 @@ public:
     }
     STDMETHODIMP JVRead(BSTR* buff, long* size, BSTR* filename, long* result)
     {
-        *buff = NULL;
+        // 本物は、受け取る場所を渡されないと落ちる。渡された場所は解放し、新しく確保して返す(仕様書の【補足】)
+        if (!*buff || *size <= 0) return RPC_E_SERVERFAULT;
         *filename = SysAllocString(file.c_str());
-        *size = 0;
         if (!open) { *result = -203; return S_OK; }
         if (at >= records.size()) { *result = at++ == records.size() ? -1 : 0; return S_OK; }
         const std::string& r = records[at++];
+        SysFreeString(*buff);
         std::string form = readAll(folder() + L"form.txt");
         std::string dirty = r + std::string(2, '\0') + "0123456789"; // 後ろにごみが付いていても読めること
         if (form == "2") *buff = SysAllocStringByteLen(dirty.data(), (UINT)dirty.size());
@@ -105,7 +106,7 @@ public:
             *buff = SysAllocStringLen(NULL, n);
             MultiByteToWideChar(page, 0, r.data(), (int)r.size(), *buff, n);
         }
-        *size = *result = (long)r.size();
+        *result = (long)r.size();
         return S_OK;
     }
     STDMETHODIMP JVClose(long* result) { open = false; *result = 0; return S_OK; }

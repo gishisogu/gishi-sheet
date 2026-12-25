@@ -128,6 +128,20 @@ test('JV-Link が使えない理由を日本語で伝える', options, async () 
   const app = await start([64], { '64/code.txt': '-303' });
   const key = errorOf(await app.get('/api/odds?race=202612260611'));
   assert.deepEqual([key.code, key.setup], ['-303', true]);
+  writeFileSync(join(app.jv, '64/code.txt'), '-413');
+  await new Promise((r) => setTimeout(r, 5500)); // 失敗は 5 秒だけ覚えている
+  assert.match(errorOf(await app.get('/api/odds?race=202612260611')).error, /通信に失敗しました.*IPv6.*\(JVRTOpen -413\)/);
+  app.stop();
+});
+
+test('JV-Link の常駐サービスが落ちていたら、利用キーのせいにしない', options, async () => {
+  const sc = (...args) => execFileSync('sc.exe', args, { stdio: 'pipe' });
+  sc('create', 'JVLinkAgent', 'binPath=', '"C:\\Program Files\\none\\JVLinkAgent.exe" -k', 'start=', 'auto');
+  cleanup.push(() => sc('delete', 'JVLinkAgent'));
+  const app = await start([32], { '32/code.txt': '-303' });
+  const { code, setup, error } = errorOf(await app.get('/api/odds?race=202612260611'));
+  assert.deepEqual([code, setup], ['agent', false]);
+  assert.match(error, /常駐サービス\(JVLinkAgent\)が止まっています/);
   app.stop();
 });
 

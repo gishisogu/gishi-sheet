@@ -63,7 +63,7 @@ test('裏で調べる順番: まだのレースが先、あとは待たせてい
   assert.deepEqual(pick({ [a]: -10, [b]: -20 }), far);
   assert.deepEqual(pick({ [a]: -10, [b]: 20 }), near);
   assert.equal(pick({ [a]: 10, [b]: 20 }), null);
-  assert.deepEqual([near, far].map((r) => scanDelay(r, cards, now)), [60_000, 180_000]);
+  assert.deepEqual([near, far].map((r) => scanDelay(r, cards, now)), [60_000, 300_000]);
 });
 
 test('注意: 古いオッズ、発走後、取得の失敗を黙っていない', () => {
@@ -74,6 +74,9 @@ test('注意: 古いオッズ、発走後、取得の失敗を黙っていない
   const texts = (clock, change) => noticesOf({ ...state, ...change }, at(clock));
   assert.deepEqual(texts('15:24'), []);
   assert.match(texts('15:28')[0].text, /8分前のもの/);
+  const waiting = { cards: { ...state.cards, ...Object.fromEntries([card(race(6, 10), '15:30')]) } };
+  assert.deepEqual(texts('15:28', waiting), [], 'その競馬場の次のレースでなければ、JRA-VAN の更新は 7〜12 分ごと');
+  assert.match(texts('15:35', waiting)[0].text, /15分前のもの/);
   const over = texts('15:50');
   assert.deepEqual([over.length, over[0].action, over[0].text], [1, 'next', '中山11Rは発走しました。']);
   assert.equal(texts('15:50', { races: [r] })[0].action, undefined, '次のレースが無ければ案内しない');

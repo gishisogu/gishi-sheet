@@ -2,6 +2,7 @@
 // Windows に最初から入っている PowerShell 5.1 と .NET Framework だけで動くよう、C# 5 の範囲で書く。
 // データの中身は読まずにそのまま渡す。解析と計算はすべて画面側(public/)で行う。
 
+using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -62,6 +63,7 @@ namespace KeibaEv
     public static class JvWorker
     {
         private const int NotRegistered = unchecked((int)0x80040154);
+        private const int MaxRecord = 110000;
         private static Type type;
         private static object link;
 
@@ -129,11 +131,11 @@ namespace KeibaEv
             var files = new HashSet<string>();
             int read;
             int waits = 0;
+            string text = new string('\0', MaxRecord); // 受け取る場所。先に確保して渡さないと、JV-Link の中で落ちることがある
             while (true)
             {
-                string text;
                 string file;
-                read = Read(out text, out file);
+                read = Read(ref text, out file);
                 if (file.Length > 0) files.Add(file);
                 if (read == 0) break;              // すべて読み終えた
                 if (read == -1) continue;          // 次のファイルへ
@@ -173,9 +175,9 @@ namespace KeibaEv
             return Convert.ToInt32(type.InvokeMember(name, BindingFlags.InvokeMethod, null, link, args, CultureInfo.InvariantCulture));
         }
 
-        private static int Read(out string text, out string file)
+        private static int Read(ref string text, out string file)
         {
-            object[] args = { "", 110000, "" };
+            object[] args = { text, MaxRecord, "" };
             var byRef = new ParameterModifier(3);
             byRef[0] = byRef[1] = byRef[2] = true;
             object n = type.InvokeMember("JVRead", BindingFlags.InvokeMethod, null, link, args, new[] { byRef }, CultureInfo.InvariantCulture, null);
@@ -293,6 +295,11 @@ namespace KeibaEv
             Stopwatch clock = Stopwatch.StartNew();
             for (int attempt = 0; ; attempt++)
             {
+                if (workers[index] != null && workers[index].Heavy)
+                {
+                    workers[index].Stop();
+                    workers[index] = null;
+                }
                 if (workers[index] == null) workers[index] = new Worker(shells[index], script);
                 string answer = workers[index].Ask(request, AnswerSeconds);
                 if (answer != null && answer.StartsWith("OK ")) return Convert.FromBase64String(answer.Substring(3));
@@ -331,12 +338,15 @@ namespace KeibaEv
             if (parts[1] == "Create") return Missing();
             int code = int.Parse(parts[2], CultureInfo.InvariantCulture);
             string where = "(" + parts[1] + " " + code + ")";
+            // 常駐サービスが落ちると、利用キーや設定に問題が無くても -303 や -211 が返ってくる
+            string agent = code == -303 || code == -211 ? StoppedAgent() : null;
+            if (agent != null) return new Problem(502, "agent", "JV-Link の常駐サービス(" + agent + ")が止まっています。パソコンを再起動してください。" + where) { TryOther = true };
             switch (code)
             {
                 case -1:
                     return new Problem(404, "-1", "JRA-VAN にまだデータがありません。");
                 case -211:
-                    return new Problem(502, "-211", "JV-Link の設定が壊れています。JV-Link を入れ直してください。" + where) { TryOther = true };
+                    return new Problem(502, "-211", "JV-Link の設定に問題があります。設定を開き、保存先のフォルダーを確かめて OK を押してください。直らなければ JV-Link を入れ直してください。" + where) { Setup = true, TryOther = true };
                 case -301:
                     return new Problem(502, "-301", "JRA-VAN の利用キーが認証されません。キーが正しいか、ほかのパソコンで使っていないか確かめてください。" + where) { Setup = true, TryOther = true };
                 case -302:
@@ -347,19 +357,42 @@ namespace KeibaEv
                     return new Problem(502, "-305", "JRA-VAN の利用規約にまだ同意していません。" + where) { Setup = true, TryOther = true };
                 case -504:
                     return new Problem(502, "-504", "JRA-VAN がメンテナンス中です。" + where);
+                case -402:
+                case -403:
+                case -503:
+                    return new Problem(502, parts[2], "JV-Link が受け取ったデータを読めませんでした。続くときは、TARGET などほかの JRA-VAN ソフトを閉じてみてください。" + where) { Temporary = true };
                 case -411:
                 case -412:
                 case -413:
                 case -421:
                 case -431:
                 case -502:
-                case -503:
-                case -402:
-                case -403:
-                    return new Problem(502, parts[2], "JRA-VAN との通信に失敗しました。続くときは、セキュリティソフトが PowerShell の通信を止めていないか確かめてください。" + where) { Temporary = true };
+                    return new Problem(502, parts[2], "JRA-VAN との通信に失敗しました。続くときは、パソコンの IPv6 をオフにするか、セキュリティソフトが通信を止めていないか確かめてください。" + where) { Temporary = true };
                 default:
                     return new Problem(502, parts[2], "JV-Link がエラーを返しました。" + where);
             }
+        }
+
+        /// <summary>自動で動いているはずの JV-Link の常駐サービスが落ちていれば、その名前。</summary>
+        private static string StoppedAgent()
+        {
+            try
+            {
+                using (RegistryKey services = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Services"))
+                {
+                    foreach (string name in services.GetSubKeyNames().Where(x => x.StartsWith("JVLink", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        using (RegistryKey service = services.OpenSubKey(name))
+                        {
+                            Match program = Regex.Match(service.GetValue("ImagePath") as string ?? "", "([^\\\\\"]+)\\.exe", RegexOptions.IgnoreCase);
+                            bool automatic = Convert.ToInt32(service.GetValue("Start") ?? 0) == 2;
+                            if (automatic && program.Success && Process.GetProcessesByName(program.Groups[1].Value).Length == 0) return name;
+                        }
+                    }
+                }
+            }
+            catch (Exception) { } // 調べられなければ、返ってきた番号どおりの説明をする
+            return null;
         }
 
         /// <summary>JvWorker のプロセス 1 つ。</summary>
@@ -390,6 +423,16 @@ namespace KeibaEv
                 };
                 process.Start();
                 process.BeginErrorReadLine();
+            }
+
+            /// <summary>一日じゅう動かしてメモリを使いすぎたか。そうなったら新しいプロセスに替える。</summary>
+            public bool Heavy
+            {
+                get
+                {
+                    process.Refresh();
+                    return !process.HasExited && process.PrivateMemorySize64 > 700L * 1024 * 1024;
+                }
             }
 
             public bool Exited

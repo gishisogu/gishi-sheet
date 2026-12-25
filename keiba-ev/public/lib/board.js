@@ -79,8 +79,8 @@ export function nextToScan(races, due, cards, now = Date.now()) {
   const at = (r) => due.get(raceId(r)) ?? 0;
   return races.filter((r) => at(r) <= now && !isOver(r, cards, now)).sort((a, b) => at(a) - at(b))[0] ?? null;
 }
-/** 裏で調べ直す間隔。発走 30 分前からは 1 分、それまでは 3 分。 */
-export const scanDelay = (race, cards, now = Date.now()) => (begins(race, cards) - now < 30 * 60_000 ? 60_000 : 180_000);
+/** 裏で調べ直す間隔。発走 30 分前からは 1 分、それまでは 5 分(JRA-VAN 側の更新が 7〜12 分ごとなので十分)。 */
+export const scanDelay = (race, cards, now = Date.now()) => (begins(race, cards) - now < 30 * 60_000 ? 60_000 : 300_000);
 
 /** 裏で調べたオッズのうち、まとめて見せてよい新しさのもの。更新に失敗し続けたレースや、画面を閉じていた間のものは外す。 */
 export const isFresh = (board, now = Date.now()) => now - board.at < 10 * 60_000;
@@ -166,6 +166,11 @@ function minutesLate({ race, snapshot }, now) {
   if (!time?.clock || time.final || time.previousDay || !(left > 0 && left < 3600_000)) return 0;
   return Math.floor((now - startTime(race, time.clock)) / 60_000);
 }
+/** 何分前のオッズなら古いとみなすか。JRA-VAN の更新は、その競馬場で次に発走するレースが最長 2 分、ほかのレースは最長 12 分ごと。 */
+function lateLimit({ race, cards }, now) {
+  const waiting = Object.values(cards).some((c) => c.race.date === race.date && c.race.track === race.track && c.race.number < race.number && !isOver(c.race, cards, now));
+  return waiting ? 14 : 5;
+}
 
 /** 画面の上に出す注意。古い数字や欠けた数字を、最新のように見せないためのもの。 */
 export function noticesOf(state, now = Date.now()) {
@@ -176,7 +181,7 @@ export function noticesOf(state, now = Date.now()) {
     add(true, snapshot && Object.keys(snapshot.odds).length
       ? `オッズを更新できていません。いま出ているのは ${oddsClock(state, 'win')} 時点の数字です。${error.message}`
       : `オッズを取得できません。${error.message}`, error.setup ? 'setup' : error.code === 'missing' ? 'install' : null);
-  } else if (minutesLate(state, now) >= 6) {
+  } else if (race && minutesLate(state, now) >= lateLimit(state, now)) {
     add(false, `JRA-VAN から届いているオッズが ${minutesLate(state, now)}分前のものです。買う前に JRA の画面でも確かめてください。`);
   }
   if (race && isOver(race, cards, now)) {

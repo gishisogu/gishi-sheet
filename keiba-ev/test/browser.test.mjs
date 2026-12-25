@@ -85,7 +85,8 @@ const asked = (id = ID) => site.requests.filter((x) => x.includes(`/api/odds?rac
 async function pass(seconds) {
   for (let i = 0; i < seconds; i++) {
     await page.clock.runFor(1000);
-    while (busy) await new Promise((resolve) => { setTimeout(resolve, 3); });
+    for (let n = 0; busy && n < 500; n++) await new Promise((resolve) => { setTimeout(resolve, 3); });
+    busy = 0; // 終わりの知らせが届かないことがあるので、待ちすぎない
   }
 }
 async function open({ viewport = { width: 390, height: 700 } } = {}) {
@@ -205,6 +206,7 @@ test('予想サイトを読めないときは、理由を出す', options, async
 test('オッズが動くと自動で計算し直し、上がり下がりと新しい買い目を示す', options, async () => {
   await openRace();
   await until('#bets .summary', '条件に合うのは');
+  await pass(1); // 選んだ直後の取り直しが終わるまで
   Object.assign(site, { shift: 0.08, time: '1500' });
   const before = asked();
   await pass(25);

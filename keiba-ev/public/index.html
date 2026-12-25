@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>期待値ボード</title>
+  <meta name="description" content="AI予想とリアルタイムオッズから、期待値のある馬券を全券種・全組み合わせで洗い出す">
+  <meta name="robots" content="noindex">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="期待値ボード">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="theme-color" content="#14231c">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="board" id="board">
+    <div class="board-race">
+      <button type="button" class="race" id="race" aria-haspopup="dialog">レースを選ぶ</button>
+      <span class="race-name" id="race-name"></span>
+      <span class="start" id="start"></span>
+    </div>
+    <div class="board-odds">
+      <span class="lamp" id="lamp" aria-hidden="true"></span>
+      <span class="odds-time" id="odds-time" role="status"></span>
+      <span class="next" id="next"></span>
+      <button type="button" class="refresh" id="refresh">更新</button>
+    </div>
+    <ol class="strip" id="strip" aria-label="単勝オッズ" tabindex="0" hidden></ol>
+  </header>
+
+  <div class="alerts" id="alerts" role="alert"></div>
+
+  <main>
+    <section id="bets" class="view" aria-label="買い目"></section>
+    <section id="odds" class="view" aria-label="オッズ"></section>
+    <section id="prediction" class="view" aria-label="予想"></section>
+    <section id="settings" class="view" aria-label="設定"></section>
+  </main>
+
+  <nav class="tabs" id="tabs" aria-label="画面の切り替え">
+    <button type="button" data-view="bets">買い目</button>
+    <button type="button" data-view="odds">オッズ</button>
+    <button type="button" data-view="prediction">予想</button>
+    <button type="button" data-view="settings">設定</button>
+  </nav>
+
+  <dialog id="picker" aria-label="レースを選ぶ"></dialog>
+  <noscript><p class="empty">この画面には JavaScript が必要です。</p></noscript>
+</body>
+</html>

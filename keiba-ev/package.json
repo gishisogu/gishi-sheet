@@ -1,0 +1,14 @@
+{
+  "name": "keiba-ev",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AI予想とリアルタイムオッズから、期待値のある馬券を全券種・全組み合わせで洗い出す",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18.17"
+  }
+}

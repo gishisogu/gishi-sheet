@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "keiba-ev",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  // 中継を自分だけが使えるようにする合言葉。設定ファイルには書かず、次のコマンドで登録する:
+  //   npx wrangler secret put ACCESS_KEY
+  "observability": { "enabled": true }
+}

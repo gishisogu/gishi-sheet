@@ -111,10 +111,10 @@ namespace KeibaEv
                 }
             }
             if (request[0] == "SETUP") return "ERR JVSetUIProperties " + Call("JVSetUIProperties");
-            return Fetch(request[0], request[1]);
+            return Fetch(request[0], request[1], request[2]);
         }
 
-        private static string Fetch(string spec, string key)
+        private static string Fetch(string spec, string key, string method)
         {
             int opened = Call("JVRTOpen", spec, key);
             if (opened == -202)
@@ -131,11 +131,11 @@ namespace KeibaEv
             var files = new HashSet<string>();
             int read;
             int waits = 0;
-            string text = new string('\0', MaxRecord); // 受け取る場所。先に確保して渡さないと、JV-Link の中で落ちることがある
             while (true)
             {
+                byte[] record;
                 string file;
-                read = Read(ref text, out file);
+                read = Read(method, out record, out file);
                 if (file.Length > 0) files.Add(file);
                 if (read == 0) break;              // すべて読み終えた
                 if (read == -1) continue;          // 次のファイルへ
@@ -145,7 +145,6 @@ namespace KeibaEv
                     continue;
                 }
                 if (read < 0) break;
-                byte[] record = ToBytes(text);
                 int length = 0; // 1 件は改行で終わる。その後ろに前の残りがあっても使わない
                 while (length < record.Length && record[length] != 0 && record[length] != 10 && record[length] != 13) length++;
                 data.Write(record, 0, length);
@@ -175,15 +174,22 @@ namespace KeibaEv
             return Convert.ToInt32(type.InvokeMember(name, BindingFlags.InvokeMethod, null, link, args, CultureInfo.InvariantCulture));
         }
 
-        private static int Read(ref string text, out string file)
+        /// <summary>
+        /// 1 件読む。JVGets(公式サンプルの読み方)は Shift_JIS のまま、JVRead は文字に直して返してくる。
+        /// どちらも、受け取る場所と長さをこちらから渡す決まり。渡さないと JV-Link の中で落ちることがある。
+        /// </summary>
+        private static int Read(string method, out byte[] record, out string file)
         {
-            object[] args = { text, MaxRecord, "" };
+            bool gets = method == "JVGets";
+            object[] args = { gets ? (object)new VariantWrapper(new byte[1]) : new string('\0', MaxRecord), MaxRecord, "" };
             var byRef = new ParameterModifier(3);
-            byRef[0] = byRef[1] = byRef[2] = true;
-            object n = type.InvokeMember("JVRead", BindingFlags.InvokeMethod, null, link, args, new[] { byRef }, CultureInfo.InvariantCulture, null);
-            text = args[0] as string ?? "";
+            byRef[0] = byRef[2] = true;
+            byRef[1] = !gets;
+            int read = Convert.ToInt32(type.InvokeMember(method, BindingFlags.InvokeMethod, null, link, args, new[] { byRef }, CultureInfo.InvariantCulture, null));
             file = args[2] as string ?? "";
-            return Convert.ToInt32(n);
+            record = gets ? args[0] as byte[] : ToBytes(args[0] as string ?? "");
+            if (read > 0 && (record == null || record.Length < 2)) throw new InvalidDataException(method + " returned no data");
+            return read;
         }
     }
 
@@ -205,6 +211,7 @@ namespace KeibaEv
         private readonly Dictionary<string, Kept> kept = new Dictionary<string, Kept>();
         private readonly Worker[] workers;
         private int current;
+        private string method = "JVGets"; // データの読み方。これで落ちるパソコンでは JVRead に替える
 
         public JvLink(string[] shells, string script)
         {
@@ -293,6 +300,7 @@ namespace KeibaEv
         private byte[] AskWithRetry(int index, string request)
         {
             Stopwatch clock = Stopwatch.StartNew();
+            bool changed = false;
             for (int attempt = 0; ; attempt++)
             {
                 if (workers[index] != null && workers[index].Heavy)
@@ -301,16 +309,22 @@ namespace KeibaEv
                     workers[index] = null;
                 }
                 if (workers[index] == null) workers[index] = new Worker(shells[index], script);
-                string answer = workers[index].Ask(request, AnswerSeconds);
+                string answer = workers[index].Ask(request + " " + method, AnswerSeconds);
                 if (answer != null && answer.StartsWith("OK ")) return Convert.FromBase64String(answer.Substring(3));
+                bool crashed = answer == null ? workers[index].Exited : answer.StartsWith("EXC ");
                 Problem problem = answer == null ? NoAnswer(workers[index]) : Explain(answer);
-                bool broken = answer == null || answer.StartsWith("EXC ");
-                if (broken || problem.TryOther || attempt == 1)
+                if (answer == null || crashed || problem.TryOther || attempt == 1)
                 {
                     workers[index].Stop();
                     workers[index] = null;
                 }
-                if (!problem.Temporary || attempt == 2 || clock.Elapsed.TotalSeconds > 20) throw problem;
+                if (crashed && !changed)
+                {
+                    changed = true;
+                    method = method == "JVGets" ? "JVRead" : "JVGets";
+                    continue;
+                }
+                if (!problem.Temporary || attempt >= 2 || clock.Elapsed.TotalSeconds > 20) throw problem;
                 Thread.Sleep(1000 * (attempt + 1));
             }
         }

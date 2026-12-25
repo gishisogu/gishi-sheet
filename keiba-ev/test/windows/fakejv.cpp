@@ -1,6 +1,7 @@
 // テスト用の偽 JV-Link。FAKE_JV フォルダの 32 または 64 の下にある「要求キー.bin」を返す。
 //   code.txt があれば、その数字を JVRTOpen の戻り値にする(利用キー未設定 -303 など)。
-//   form.txt があれば、文字に直さずに返す。1 なら 1 バイトを 1 文字に、2 なら 2 バイトを 1 文字に詰める。
+//   crash.txt に JVGets か JVRead とあれば、その関数は落ちる。
+//   form.txt があれば、JVRead は文字に直さずに返す。1 なら 1 バイトを 1 文字に、2 なら 2 バイトを 1 文字に詰める。
 //   一度返したデータは cache に残し、JVFiledelete で消されるまで同じものを返す(古いオッズの使い回しを再現)。
 #include <windows.h>
 #include <fstream>
@@ -87,26 +88,45 @@ public:
         open = true;
         return S_OK;
     }
+    // 次の 1 件があれば NULL 以外。無ければ、戻り値を *result に入れる
+    const std::string* next(BSTR* filename, long* result)
+    {
+        *filename = SysAllocString(file.c_str());
+        if (!open) { *result = -203; return NULL; }
+        if (at >= records.size()) { *result = at++ == records.size() ? -1 : 0; return NULL; }
+        *result = (long)records[at].size();
+        return &records[at++];
+    }
+    STDMETHODIMP JVGets(VARIANT* buff, long size, BSTR* filename, long* result)
+    {
+        if (at == 0) { std::wostringstream s; s << L"JVGets " << std::hex << V_VT(buff) << std::dec << L" " << size; log(s.str()); }
+        if (readAll(folder() + L"crash.txt") == "JVGets" || size <= 0) return RPC_E_SERVERFAULT;
+        const std::string* r = next(filename, result);
+        if (!r) return S_OK;
+        SAFEARRAY* data = SafeArrayCreateVector(VT_UI1, 0, (ULONG)r->size());
+        memcpy(data->pvData, r->data(), r->size());
+        if (V_VT(buff) == (VT_ARRAY | VT_UI1)) V_ARRAY(buff) = data; // 渡された配列は解放しない(仕様書の「JVGets について」)
+        else if (V_VT(buff) == (VT_BYREF | VT_ARRAY | VT_UI1)) *V_ARRAYREF(buff) = data;
+        else return E_INVALIDARG;
+        return S_OK;
+    }
     STDMETHODIMP JVRead(BSTR* buff, long* size, BSTR* filename, long* result)
     {
-        // 本物は、受け取る場所を渡されないと落ちる。渡された場所は解放し、新しく確保して返す(仕様書の【補足】)
-        if (!*buff || *size <= 0) return RPC_E_SERVERFAULT;
-        *filename = SysAllocString(file.c_str());
-        if (!open) { *result = -203; return S_OK; }
-        if (at >= records.size()) { *result = at++ == records.size() ? -1 : 0; return S_OK; }
-        const std::string& r = records[at++];
-        SysFreeString(*buff);
+        if (at == 0) { std::wostringstream s; s << L"JVRead " << (*buff ? (int)SysStringLen(*buff) : -1) << L" " << *size; log(s.str()); }
+        if (readAll(folder() + L"crash.txt") == "JVRead") return RPC_E_SERVERFAULT;
+        const std::string* r = next(filename, result);
+        if (!r) return S_OK;
+        SysFreeString(*buff); // 渡された場所は解放し、新しく確保して返す(仕様書の【補足】)
         std::string form = readAll(folder() + L"form.txt");
-        std::string dirty = r + std::string(2, '\0') + "0123456789"; // 後ろにごみが付いていても読めること
+        std::string dirty = *r + std::string(2, '\0') + "0123456789"; // 後ろにごみが付いていても読めること
         if (form == "2") *buff = SysAllocStringByteLen(dirty.data(), (UINT)dirty.size());
         else
         {
             UINT page = form == "1" ? 28591 : 932;
-            int n = MultiByteToWideChar(page, 0, r.data(), (int)r.size(), NULL, 0);
+            int n = MultiByteToWideChar(page, 0, r->data(), (int)r->size(), NULL, 0);
             *buff = SysAllocStringLen(NULL, n);
-            MultiByteToWideChar(page, 0, r.data(), (int)r.size(), *buff, n);
+            MultiByteToWideChar(page, 0, r->data(), (int)r->size(), *buff, n);
         }
-        *result = (long)r.size();
         return S_OK;
     }
     STDMETHODIMP JVClose(long* result) { open = false; *result = 0; return S_OK; }

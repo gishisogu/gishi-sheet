@@ -1,7 +1,7 @@
 // 本物の Windows で、start.bat から JV-Link(偽物)までを通しで確かめる。GitHub Actions が build.cmd の後に動かす。
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -77,6 +77,12 @@ async function start(bits, files) {
   return { get, jv, stop, output: () => output, port: mine };
 }
 const errorOf = ({ body }) => JSON.parse(body.toString('utf8'));
+const logOf = (app, bits = 32) => { try { return readFileSync(join(app.jv, `${bits}/log.txt`), 'utf8'); } catch { return ''; } };
+async function bytesOf(app, path) {
+  const { status, body } = await app.get(path);
+  assert.equal(status, 200, `${body.toString('utf8').slice(0, 400)}\n${logOf(app)}`);
+  return body;
+}
 
 test('32bit の JV-Link: 出馬表とオッズが 1 バイトも変わらず届き、次は新しいオッズになる', options, async () => {
   const day = dayRecords(RACE, { name: 'ホープフルＳ', grade: 'A', names: NAMES });
@@ -84,10 +90,10 @@ test('32bit の JV-Link: 出馬表とオッズが 1 バイトも変わらず届�
   const app = await start([32], { '32/0B15_20261226.bin': day, '32/0B30_202612260611.bin': first });
   assert.match(app.output(), /期待値ボードを起動しました/, '日本語が文字化けしない');
   assert.equal((await app.get('/')).status, 200);
-  const card = (await app.get('/api/day?date=20261226')).body;
+  const card = await bytesOf(app, '/api/day?date=20261226');
   assert.ok(card.equals(day), '出馬表');
   assert.equal(parseDay(card)[0].horses[16].name, 'チテストホース');
-  const odds = (await app.get('/api/odds?race=202612260611')).body;
+  const odds = await bytesOf(app, '/api/odds?race=202612260611');
   assert.ok(odds.equals(first), 'オッズ');
   assert.equal(Object.keys(parseOdds(odds, RACE).odds.trifecta).length, 17 * 16 * 15);
   writeFileSync(join(app.jv, '32/0B30_202612260611.bin'), oddsRecords(RACE, market.odds, { time: '12260930' }));
@@ -96,26 +102,31 @@ test('32bit の JV-Link: 出馬表とオッズが 1 バイトも変わらず届�
   const none = await app.get('/api/odds?race=202612260612');
   assert.deepEqual([none.status, errorOf(none).code], [404, '-1']);
   await app.get('/api/setup', { method: 'POST' });
-  for (let i = 0; i < 100 && !/setup/.test(existsSync(join(app.jv, '32/log.txt')) ? readFileSync(join(app.jv, '32/log.txt'), 'utf8') : ''); i++) await new Promise((r) => setTimeout(r, 200));
-  assert.match(readFileSync(join(app.jv, '32/log.txt'), 'utf8'), /delete 0B30202612260611\.rtd[\s\S]*setup/);
+  for (let i = 0; i < 100 && !/setup/.test(logOf(app)); i++) await new Promise((r) => setTimeout(r, 200));
+  assert.match(logOf(app), /delete 0B30202612260611\.rtd[\s\S]*setup/);
+  assert.doesNotMatch(logOf(app), /JVRead/);
   app.stop();
 });
 
 test('32bit に利用キーが無くても、64bit の JV-Link が使えればそちらで取る', options, async () => {
   const bytes = oddsRecords(RACE, market.odds);
   const app = await start([32, 64], { '32/code.txt': '-303', '64/0B30_202612260611.bin': bytes });
-  assert.ok((await app.get('/api/odds?race=202612260611')).body.equals(bytes));
+  assert.ok((await bytesOf(app, '/api/odds?race=202612260611')).equals(bytes));
   app.stop();
 });
 
-test('JV-Link が文字に直さずに返しても、馬名が化けない', options, async () => {
+test('JVGets で落ちるパソコンでは JVRead に替える。どんな形の文字で返ってきても、馬名が化けない', options, async () => {
   const day = dayRecords(RACE, { name: 'ホープフルＳ', grade: 'A', names: NAMES });
   const bytes = oddsRecords(RACE, market.odds);
-  const app = await start([32], { '32/form.txt': '1', '32/0B15_20261226.bin': day, '32/0B15_20261227.bin': day, '32/0B30_202612260611.bin': bytes });
-  assert.ok((await app.get('/api/day?date=20261226')).body.equals(day), '1 バイトを 1 文字');
+  const dates = ['20261224', '20261225', '20261226'];
+  const app = await start([32], { '32/crash.txt': 'JVGets', '32/0B30_202612260611.bin': bytes, ...Object.fromEntries(dates.map((d) => [`32/0B15_${d}.bin`, day])) });
+  assert.ok((await bytesOf(app, `/api/day?date=${dates[0]}`)).equals(day), '文字に直したもの');
+  assert.match(logOf(app), /^JVGets 2011 110000\s+JVRead \d+ 110000/, '受け取る場所と長さが渡っていること');
+  writeFileSync(join(app.jv, '32/form.txt'), '1');
+  assert.ok((await bytesOf(app, `/api/day?date=${dates[1]}`)).equals(day), '1 バイトを 1 文字');
   writeFileSync(join(app.jv, '32/form.txt'), '2');
-  assert.ok((await app.get('/api/day?date=20261227')).body.equals(day), '2 バイトを 1 文字');
-  assert.ok((await app.get('/api/odds?race=202612260611')).body.equals(bytes), '2 バイトを 1 文字(オッズ)');
+  assert.ok((await bytesOf(app, `/api/day?date=${dates[2]}`)).equals(day), '2 バイトを 1 文字');
+  assert.ok((await bytesOf(app, '/api/odds?race=202612260611')).equals(bytes), '2 バイトを 1 文字(オッズ)');
   app.stop();
 });
 

@@ -6,7 +6,8 @@ import { createInterface } from 'node:readline';
 
 const { answers, log } = JSON.parse(readFileSync(process.env.FAKE_JV, 'utf8'));
 const seen = () => readFileSync(log, 'utf8').split('\n');
-for await (const line of createInterface({ input: process.stdin })) {
+for await (const request of createInterface({ input: process.stdin })) {
+  const line = request.replace(/ JV(Gets|Read)$/, '');
   const times = seen().filter((x) => x === line).length;
   appendFileSync(log, `${line}\n`);
   const answer = [answers[line] ?? 'ERR JVRTOpen -1'].flat();

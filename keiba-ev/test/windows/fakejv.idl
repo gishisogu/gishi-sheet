@@ -11,6 +11,7 @@ interface IJVLink : IDispatch
   [id(4)] HRESULT JVRead([out] BSTR* buff, [out] long* size, [out] BSTR* filename, [out, retval] long* result);
   [id(5)] HRESULT JVClose([out, retval] long* result);
   [id(6)] HRESULT JVFiledelete([in] BSTR filename, [out, retval] long* result);
+  [id(7)] HRESULT JVGets([in, out] VARIANT* buff, [in] long size, [out] BSTR* filename, [out, retval] long* result);
 };
 
 [uuid(5C2D3B52-7F0B-4B63-9A0B-6A2B1C0E7A02), version(1.0)]

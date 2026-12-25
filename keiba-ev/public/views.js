@@ -1,10 +1,12 @@
 // 画面の描画。計算や通信はせず、state を受け取って表示し、操作は actions に渡す。
 
-import { SORTS, betId, dateLabel, direction, newlyMatched, oddsClock, oddsState, pickBets, startTime } from './lib/board.js';
+import {
+  EV_STEPS, PROB_STEPS, SORTS, betId, countBets, dateLabel, direction, inOrder, isOver, newlyMatched, nextRace, oddsClock, oddsState, pickBets, startOf, todayJst,
+} from './lib/board.js';
 import { TYPES, TYPE_KEYS } from './lib/engine.js';
 import { comma, formatDuration, formatEv, formatOdds, formatOnce, formatProb, formatRange } from './lib/format.js';
-import { TRACKS, raceId, raceLabel } from './lib/jra.js';
 import { FIELDS } from './lib/prediction.js';
+import { TRACKS, raceId, raceLabel, sameRace } from './lib/race.js';
 
 /** 要素を作る。文字は必ずテキストとして入れるので、外から来た文字列が HTML として動くことはない。 */
 export function h(tag, props, ...children) {
@@ -23,8 +25,9 @@ const badge = (num, frame) => h('span', { className: `n f${frame}` }, String(num
 const byId = (id) => document.getElementById(id);
 const press = (el, on) => el.setAttribute('aria-pressed', String(on));
 
-const framesOf = (state) => new Map((state.snapshot?.horses ?? []).map((x) => [x.num, x.frame]));
-const namesOf = (state) => new Map((state.matched?.horses ?? state.snapshot?.horses ?? []).map((x) => [x.num, x.name]));
+// 渡すのは state か、レースごとの計算結果(どちらも snapshot と matched を持つ)
+const framesOf = ({ snapshot }) => new Map((snapshot?.horses ?? []).map((x) => [x.num, x.frame]));
+const namesOf = ({ snapshot, matched }) => new Map((matched?.horses ?? snapshot?.horses ?? []).map((x) => [x.num, x.name]));
 const typeNames = (types) => types.map((t) => TYPES[t].label).join('・');
 
 function move(state, type, key) {
@@ -41,9 +44,10 @@ export function headerView(actions) {
 
   return {
     update(state) {
-      const { race, snapshot, loading, error } = state;
+      const { race, snapshot, loading, error, cards } = state;
+      const info = race && cards[raceId(race)]?.info;
       byId('race').textContent = race ? raceLabel(race) : 'レースを選ぶ';
-      byId('race-name').textContent = race ? [snapshot?.info?.name, snapshot?.info?.grade, snapshot?.info ? null : dateLabel(race.date)].filter(Boolean).join(' ') : '';
+      byId('race-name').textContent = !race ? '' : [race.date !== todayJst() || !info ? dateLabel(race.date) : null, info?.name, info?.grade].filter(Boolean).join(' ');
       byId('refresh').disabled = !race || loading;
       byId('lamp').dataset.state = loading ? 'loading' : error ? 'error' : !snapshot ? '' : Object.keys(snapshot.failed).length ? 'old' : 'live';
 
@@ -60,24 +64,45 @@ export function headerView(actions) {
       strip.scrollLeft = left;
     },
     tick(state, now) {
-      const { race, snapshot, loading, nextAt } = state;
-      const start = startTime(race, snapshot?.info?.start);
+      const { race, snapshot, loading, nextAt, cards } = state;
+      const start = race && startOf(race, cards);
       const left = start - now;
-      byId('start').textContent = !start ? '' : `${snapshot.info.start}発走${left <= 0 ? '済み' : left < 3600_000 ? ` あと${formatDuration(left)}` : ''}`;
+      byId('start').textContent = !start ? '' : `${cards[raceId(race)].info.start}発走${left <= 0 ? '済み' : left < 3600_000 ? ` あと${formatDuration(left)}` : ''}`;
       byId('next').textContent = !race ? '' : loading ? '更新中' : nextAt ? `次の更新 ${Math.max(0, Math.ceil((nextAt - now) / 1000))}秒` : snapshot ? '自動更新は終了' : '';
     },
   };
 }
 
-export function alertsView(state) {
-  byId('alerts').replaceChildren(...state.notices.map(({ bad, text }) => h('p', { className: bad ? 'note bad' : 'note' }, text)));
+const startLabel = (race, cards) => `${raceLabel(race)}${cards[raceId(race)]?.info?.start ? `(${cards[raceId(race)].info.start}発走)` : ''}`;
+
+/** 注意の文に添える操作。 */
+function remedy(action, state, actions) {
+  if (action === 'next') {
+    const next = nextRace(state.races.filter((r) => r.date === state.race.date), state.cards);
+    return button(`次の${startLabel(next, state.cards)}を見る`, () => actions.chooseRace(next), 'button small');
+  }
+  if (action === 'install') return h('a', { className: 'button small', href: 'https://jra-van.jp/dlb/', target: '_blank', rel: 'noopener' }, 'JRA-VAN Data Lab. の公式ページを開く');
+  if (action !== 'setup') return null;
+  if (!state.server.local) return h('p', null, 'パソコンの画面でこのページを開くと、JV-Link の設定を開くボタンが出ます。');
+  const open = button('JV-Link の設定を開く', () => {
+    open.disabled = true;
+    open.textContent = '設定画面を開きました(隠れているときはタスクバーから)';
+    actions.openSetup();
+  }, 'button small');
+  return open;
+}
+
+let shownNotices = '';
+export function alertsView(state, actions) {
+  const key = JSON.stringify([state.notices, state.server.local]); // 同じ内容なら描き直さない(ボタンの状態と読み上げのため)
+  if (key === shownNotices) return;
+  shownNotices = key;
+  byId('alerts').replaceChildren(...state.notices.map(({ bad, text, action }) => h('div', { className: bad ? 'note bad' : 'note' }, h('p', null, text), remedy(action, state, actions))));
 }
 
 /* ---------- 買い目 ---------- */
 
 const PAGE = 100;
-const EV_STEPS = [0.8, 1, 1.1, 1.2, 1.5, 2, 3];
-const PROB_STEPS = [0, 0.001, 0.005, 0.01, 0.03, 0.05, 0.1, 0.2];
 
 function combo(bet, frames) {
   return h('span', { className: 'combo' }, bet.nums.flatMap((n, i) => [
@@ -93,11 +118,12 @@ function choice(label, options, value, onchange) {
 }
 
 export function betsView(root, actions, state) {
+  const races = h('div', { className: 'chips', role: 'group', 'aria-label': 'レース' });
   const chips = h('div', { className: 'chips', role: 'group', 'aria-label': '券種' });
   const counts = new Map();
   for (const type of ['all', ...TYPE_KEYS]) {
     const count = h('b');
-    const chip = button([type === 'all' ? 'すべて' : TYPES[type].label, count], () => { shown = PAGE; actions.setType(type); }, 'chip');
+    const chip = button([type === 'all' ? '全券種' : TYPES[type].label, count], () => { shown = PAGE; actions.setType(type); }, 'chip');
     counts.set(type, { chip, count });
     chips.append(chip);
   }
@@ -113,39 +139,73 @@ export function betsView(root, actions, state) {
     h('thead', null, h('tr', null, ['買い目', 'オッズ', '的中率', '期待値'].map((t) => h('th', { scope: 'col' }, t)))), body);
   const more = button('もっと見る', () => { shown += PAGE; draw(); }, 'button more');
   const empty = h('div', { className: 'empty' });
-  root.append(chips, filters, summary, table, more, empty);
+  root.append(races, chips, filters, summary, table, more, empty);
 
   let shown = PAGE;
   let current = state;
+  let view = ''; // 見ているレース。変わったら一覧を頭から出し直す
   const open = new Set();
 
-  function detail(bet, names) {
+  /** 上に並べるレース: これから発走するものと、いま見ているもの。 */
+  function drawRaces(boards) {
+    const { race, scope, cards, settings: s } = current;
+    const date = race?.date;
+    const list = current.races.filter((r) => r.date === date && (sameRace(r, race) || !isOver(r, cards)));
+    races.hidden = list.length < 2;
+    if (races.hidden) return;
+    const left = races.scrollLeft;
+    const count = (...found) => comma(found.reduce((n, x) => n + countBets(x.bets, s), 0));
+    const all = button(['全レース', h('b', null, count(...boards))], () => { shown = PAGE; actions.showAll(); }, 'chip');
+    press(all, scope === 'all');
+    races.replaceChildren(all, ...list.map((r) => {
+      const board = current.boards.get(raceId(r));
+      const chip = button([raceLabel(r), h('small', null, cards[raceId(r)]?.info?.start ?? ''), h('b', null, board ? count(board) : '…')], () => actions.chooseRace(r), 'chip');
+      press(chip, scope === 'race' && sameRace(r, race));
+      return chip;
+    }));
+    races.scrollLeft = left;
+    const key = scope === 'all' ? 'all' : raceId(race);
+    if (key === view) return;
+    view = key;
+    shown = PAGE;
+    const pressed = races.querySelector('[aria-pressed="true"]');
+    if (pressed) races.scrollLeft = pressed.offsetLeft - races.offsetLeft - (races.clientWidth - pressed.offsetWidth) / 2;
+  }
+
+  function detail(bet, source) {
     const { minEv } = current.settings;
-    const range = TYPES[bet.type].range;
+    const { range, ordered } = TYPES[bet.type];
+    const names = namesOf(source);
     const line = (term, value) => [h('dt', null, term), h('dd', null, value)];
     return h('tr', { className: 'detail' }, h('td', { colSpan: 4 }, h('dl', null,
       line(bet.type === 'bracket' ? '枠' : '馬', bet.type === 'bracket'
-        ? bet.nums.map((f) => `${f}枠(${current.snapshot.horses.filter((x) => x.frame === f).map((x) => `${x.num} ${x.name ?? ''}`).join('、')})`).join(' - ')
-        : bet.nums.map((n) => `${n} ${names.get(n) ?? ''}`).join(TYPES[bet.type].ordered ? ' → ' : ' - ')),
+        ? bet.nums.map((f) => `${f}枠(${source.snapshot.horses.filter((x) => x.frame === f).map((x) => `${x.num} ${x.name ?? ''}`).join('、')})`).join(' - ')
+        : bet.nums.map((n) => `${n} ${names.get(n) ?? ''}`).join(ordered ? ' → ' : ' - ')),
       line('見送りの目安', `${range ? '平均' : ''}${formatOdds(Math.ceil((minEv / bet.prob) * 10 - 1e-9) / 10)}倍を下回ったとき`),
       line('当たる頻度', formatOnce(bet.prob)),
       line('100円あたり', `平均 ${comma(bet.ev * 100)}円戻る計算`),
       range
         ? line('倍率の幅', `${formatRange(bet.low, bet.high)}倍(計算には${bet.odds === bet.low ? '下限' : `当たったときの平均見込み ${formatOdds(bet.odds)}倍`}を使用)`)
-        : line('予想とオッズの差', `的中率は予想 ${formatProb(bet.prob)}、オッズからは ${formatProb(TYPES[bet.type].rate / bet.odds)}`))));
+        : line('予想とオッズの差', `的中率は予想 ${formatProb(bet.prob)}、オッズからは ${formatProb(TYPES[bet.type].rate / bet.odds)}`),
+      current.scope === 'all' && line('レース', button(`${raceLabel(source.race)}を開く(オッズは ${oddsClock({ snapshot: source.snapshot, fetchedAt: source.at }, bet.type)} 時点)`, () => actions.chooseRace(source.race), 'button small')))));
   }
 
   function draw() {
-    const { result, settings: s } = current;
-    const message = emptyMessage(current, actions);
-    for (const el of [chips, filters, summary, table, more]) el.hidden = !result;
+    const { result, settings: s, scope, cards } = current;
+    const all = scope === 'all';
+    const upcoming = current.races.filter((r) => r.date === current.race?.date && !isOver(r, cards)).map((r) => current.boards.get(raceId(r))).filter(Boolean);
+    drawRaces(upcoming);
+    const here = current.race && current.boards.get(raceId(current.race));
+    const sources = all ? upcoming : result && here ? [here] : [];
+    for (const el of [chips, filters, summary, table, more]) el.hidden = !sources.length;
     empty.hidden = true;
-    if (!result) {
+    if (!sources.length) {
+      body.replaceChildren();
       empty.hidden = false;
-      empty.replaceChildren(...message);
+      empty.replaceChildren(...emptyMessage(current, actions));
       return;
     }
-    const picked = pickBets(result.bets, { type: current.type, ...s });
+    const picked = pickBets(sources, { type: current.type, ...s });
     for (const [type, { chip, count }] of counts) {
       const n = type === 'all' ? picked.total : picked.counts[type];
       count.textContent = comma(n);
@@ -153,26 +213,27 @@ export function betsView(root, actions, state) {
       press(chip, type === current.type);
     }
     const matches = (r) => r && new Set(r.bets.filter((b) => b.ev >= s.minEv && b.prob >= s.minProb).map(betId));
-    const fresh = newlyMatched(matches(current.before), matches(result));
-    const frames = framesOf(current);
-    const names = namesOf(current);
-    const off = current.snapshot.offSale;
-    summary.replaceChildren(`全${comma(result.total)}点を計算し、条件に合うのは `, h('b', null, `${comma(picked.total)}点`),
+    const fresh = all ? new Set() : newlyMatched(matches(current.before), matches(result));
+    const frames = new Map(sources.map((x) => [x, framesOf(x)]));
+    const off = all ? [] : current.snapshot.offSale;
+    const points = sources.reduce((n, x) => n + x.total, 0);
+    summary.replaceChildren(`${all ? `これから発走する${sources.length}レースの` : ''}全${comma(points)}点を計算し、条件に合うのは `, h('b', null, `${comma(picked.total)}点`),
       off.length ? `(発売なし: ${typeNames(off)})` : '');
     const focused = document.activeElement?.dataset?.bet;
-    body.replaceChildren(...picked.rows.slice(0, shown).flatMap((bet) => {
-      const id = betId(bet);
-      const isNew = fresh.has(id);
+    body.replaceChildren(...picked.rows.slice(0, shown).flatMap(({ bet, source }) => {
+      const id = `${raceId(source.race)}:${betId(bet)}`;
+      const isNew = fresh.has(betId(bet));
+      const names = namesOf(source);
       const toggle = () => { if (!open.delete(id)) open.add(id); draw(); };
       const row = h('tr', { className: isNew ? 'bet fresh' : 'bet', onclick: toggle },
         h('td', { className: 'pick' }, isNew && h('span', { className: 'new', title: '直前の更新で条件に合うようになった' }, '新'),
           h('button', { type: 'button', 'aria-expanded': String(open.has(id)), 'data-bet': id },
-            h('span', { className: 'type' }, TYPES[bet.type].label), combo(bet, frames),
+            h('span', { className: 'type' }, all && h('small', null, raceLabel(source.race)), TYPES[bet.type].label), combo(bet, frames.get(source)),
             bet.type !== 'bracket' && h('span', { className: 'names' }, bet.nums.map((n) => names.get(n) ?? n).join(TYPES[bet.type].ordered ? '→' : ' - ')))),
-        h('td', null, move(current, bet.type, bet.key), formatOdds(bet.odds)),
+        h('td', null, !all && move(current, bet.type, bet.key), formatOdds(bet.odds)),
         h('td', null, formatProb(bet.prob)),
         h('td', { className: bet.ev >= 1 ? 'ev' : 'ev under' }, formatEv(bet.ev)));
-      return open.has(id) ? [row, detail(bet, names)] : [row];
+      return open.has(id) ? [row, detail(bet, source)] : [row];
     }));
     if (focused) body.querySelector(`[data-bet="${focused}"]`)?.focus({ preventScroll: true });
     const rest = picked.rows.length - shown;
@@ -190,10 +251,11 @@ export function betsView(root, actions, state) {
 function emptyMessage(state, actions) {
   const say = (title, text, ...buttons) => [h('h2', null, title), text && h('p', null, text), ...buttons].filter(Boolean);
   const read = button('予想を読み込む', () => actions.show('prediction'), 'button main');
+  if (state.finding) return say('きょうの予想を読み込んでいます', '予想サイトの新着から、すべてのレースの予想を集めています。');
   if (!state.prediction) {
     return state.race
       ? say(`${raceLabel(state.race)}の予想がまだありません`, '予想を読み込むと、全券種・全組み合わせの期待値を計算します。', read)
-      : say('はじめに予想を読み込みます', '予想ページの URL を入れると、レースとオッズは自動で選びます。', read);
+      : say('予想が見つかりませんでした', '予想ページの URL を入れるか、表を貼り付けてください。', read);
   }
   if (!state.race) return say('どのレースの予想か分かりませんでした', 'レースを選ぶと計算を始めます。', button('レースを選ぶ', actions.openPicker, 'button main'));
   if (state.matched?.blocked) return say('予想とレースが合っていません', '予想を読み直すか、正しいレースを選んでください。', read, ' ', button('レースを選ぶ', actions.openPicker));
@@ -336,10 +398,13 @@ export function predictionView(root, actions, state) {
   const summary = h('div', { className: 'block' });
   const box = h('div');
   const clear = h('div', { className: 'block' }, button('この予想を消す', actions.clearPrediction, 'button more'));
+  const posts = h('div');
+  const find = button('新着を調べ直す', () => run(urlMessage, find, actions.findPredictions), 'button small');
   root.append(
-    h('div', { className: 'block' }, h('h2', null, '予想ページを読み込む'), h('p', null, 'ページにある勝率・連対率・複勝率の表を読み取り、レースも自動で選びます。'), form, urlMessage),
-    h('div', { className: 'block' }, h('h2', null, '表を貼り付ける'), h('p', null, 'URL から読めないときは、ページの表をコピーしてここに貼り付けます。'), text, read, textMessage),
-    summary, box, clear);
+    summary, box, clear,
+    h('div', { className: 'block' }, h('h2', null, '予想ページを読み込む'),
+      h('p', null, 'その日はじめて開いたときに、予想サイトの新着から全レース分を自動で読み込みます。ほかのページは、ここから選ぶか URL を入れてください。'), posts, form, urlMessage, find),
+    h('div', { className: 'block' }, h('h2', null, '表を貼り付ける'), h('p', null, 'URL から読めないサイトは、ページの表をコピーしてここに貼り付けます。'), text, read, textMessage));
 
   let drawn = null;
   function table(next) {
@@ -377,8 +442,16 @@ export function predictionView(root, actions, state) {
       h('tbody', null, rows, total)));
   }
 
+  let listed = null;
   return (next) => {
     const { prediction, race, snapshot } = next;
+    if (listed !== next.posts) {
+      listed = next.posts;
+      posts.replaceChildren(...listed.slice(0, 6).map((post) => {
+        const control = button(post.title, () => run(urlMessage, control, () => actions.readUrl(post.url)), 'post');
+        return control;
+      }));
+    }
     const something = Boolean(prediction || snapshot?.horses.length);
     summary.hidden = !something;
     clear.hidden = !prediction;
@@ -409,19 +482,18 @@ export function settingsView(root, actions, state) {
   const slider = h('input', { type: 'range', min: 0, max: 100, step: 5, value: settings.marketWeight * 100, id: 'market-weight',
     oninput: () => { weight.textContent = `${slider.value}%`; }, onchange: () => actions.setSetting({ marketWeight: slider.value / 100 }) });
   const awake = h('input', { type: 'checkbox', checked: settings.keepAwake, onchange: () => actions.setSetting({ keepAwake: awake.checked }) });
-  const key = h('input', { type: 'password', autocomplete: 'off', id: 'access-key', value: settings.key, onchange: () => actions.setSetting({ key: key.value.trim() }) });
-  const keyBox = h('div', { className: 'setting' }, h('label', { htmlFor: 'access-key' }, '合言葉'), key, h('p', null, 'このサーバーに設定した合言葉です。'));
+  const phone = h('div', { className: 'setting' });
   const discountNow = h('p');
   root.append(
-    keyBox,
-    pick('interval', 'オッズの更新間隔', [[30, '30秒'], [60, '1分'], [120, '2分'], [300, '5分']], h('p', null, '発走10分前からは30秒ごとに更新します。'), Number),
+    phone,
+    pick('interval', 'オッズの更新間隔', [[20, '20秒'], [30, '30秒'], [60, '1分'], [120, '2分']], h('p', null, '発走10分前からは20秒ごとに更新します。JRA-VAN の側で新しくなるのは、混み具合により10秒〜2分ごとです。'), Number),
     pick('rangeOdds', '複勝・ワイドの倍率', [['expected', '当たったときの平均見込み'], ['low', '表示の下限(控えめ)']],
       h('p', null, '複勝とワイドは、一緒に来た馬の人気で倍率が変わります。')),
     pick('discount', '2着・3着の計算', [['auto', '3連単オッズから推定'], ['stern', '一般的な補正(0.88・0.82)'], ['none', '補正なし']], discountNow),
     h('div', { className: 'setting' }, h('label', { htmlFor: 'market-weight' }, 'オッズの見立てを混ぜる ', weight), slider,
       h('p', null, '0%は予想どおり。予想が強気すぎると感じるときに上げると、期待値が控えめになります。')),
     h('div', { className: 'setting' }, h('label', { className: 'check' }, awake, '表示中は画面を消灯しない'),
-      'wakeLock' in navigator ? null : h('p', null, 'この開き方では使えません(https か、サーバーを動かしているパソコン自身で開いたときだけ使えます)。')),
+      'wakeLock' in navigator ? null : h('p', null, 'iPhone では使えません。iPhone の「設定 → 画面表示と明るさ → 自動ロック」を「なし」にしてください。')),
     h('div', { className: 'guide' }, h('h2', null, '数字の見かた'), h('ul', null, [
       '期待値は「予想の的中率 × いまのオッズ」。100%なら賭けた額と同じだけ戻る計算です。',
       '期待値が正しいかどうかは予想の正確さしだいです。予想が実際より強気なら、期待値も実際より高く出ます。',
@@ -429,7 +501,10 @@ export function settingsView(root, actions, state) {
       'おすすめ順は、期待値の高さと当たりやすさの両方で並べます(ケリー基準の資金成長率)。期待値だけで並べると、めったに当たらない大穴が上に来ます。',
     ].map((t) => h('li', null, t)))));
   return (next) => {
-    keyBox.hidden = !next.needKey && !next.settings.key;
+    const { lan, local } = next.server;
+    phone.hidden = !local || !lan.length;
+    phone.replaceChildren(h('label', null, 'iPhone でも見る'), ...lan.map((address) => h('p', { className: 'address' }, address)),
+      h('p', null, 'パソコンと同じ Wi-Fi につないだ iPhone の Safari で、上のアドレスを開きます。はじめて起動したときに Windows が通信の許可を求めたら「許可」を選んでください。'));
     const d = next.result?.discount;
     discountNow.textContent = d
       ? `いまの計算: 2着 ${d.lambda.toFixed(2)}・3着 ${d.tau.toFixed(2)}${d.source === 'stern4' ? '(3連単オッズがまだ無いので一般的な補正)' : ''}。小さいほど、人気馬が2着・3着に来る確率を低く見ます。`
@@ -444,25 +519,39 @@ export function pickerView(actions) {
   const list = h('div');
   dialog.append(h('div', { className: 'picker-head' }, h('h2', null, 'レースを選ぶ'), button('閉じる', () => dialog.close(), 'button small')), list);
   dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
-  return async function open(current, loadMeetings) {
-    list.replaceChildren(h('p', null, '開催を調べています…'));
+
+  function draw(state, note) {
+    const { cards, predictions, boards, race: current, settings } = state;
+    const today = todayJst();
+    const races = new Map([...Object.values(cards).map((c) => c.race), ...state.races].filter((r) => r.date >= today).map((r) => [raceId(r), r]));
+    const groups = new Map();
+    for (const race of inOrder([...races.values()], cards).sort((a, b) => a.date.localeCompare(b.date) || a.track - b.track)) {
+      const title = `${dateLabel(race.date)} ${TRACKS[race.track - 1]}`;
+      groups.set(title, [...(groups.get(title) ?? []), race]);
+    }
+    const right = (id) => {
+      if (cards[id]?.cancelled) return '中止';
+      if (!predictions[id]) return '予想なし';
+      return boards.has(id) ? h('b', null, `${comma(countBets(boards.get(id).bets, settings))}点`) : '予想あり';
+    };
+    list.replaceChildren(...[note].filter(Boolean), ...[...groups].map(([title, items]) => h('div', { className: 'meeting' }, h('h3', null, title),
+      items.map((race) => {
+        const id = raceId(race);
+        const info = cards[id]?.info;
+        return button([h('span', { className: 'num' }, `${race.number}R`), h('span', null, info?.start ?? ''), h('span', { className: 'title' }, [info?.name, info?.grade].filter(Boolean).join(' ')), h('small', null, right(id))],
+          () => { dialog.close(); actions.chooseRace(race); }, isOver(race, cards) ? 'race-row over' : 'race-row', { 'aria-pressed': String(sameRace(current, race)), 'data-race': id });
+      }))));
+    list.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'center' });
+  }
+
+  return async function open(state) {
+    draw(state, h('p', null, '開催を調べています…'));
     if (!dialog.open) dialog.showModal();
-    let meetings;
     try {
-      meetings = await loadMeetings();
+      await actions.loadCards();
+      draw(state, Object.keys(state.cards).length ? null : h('p', null, 'きょうとあすの開催はありません。'));
     } catch (error) {
-      list.replaceChildren(h('p', { className: 'message bad' }, `開催の一覧を取得できません。${error.message}`), button('もう一度', () => open(current, loadMeetings), 'button more'));
-      return;
+      draw(state, h('p', { className: 'message bad' }, `出馬表を取得できません。${error.message}`));
     }
-    if (!meetings.length) {
-      list.replaceChildren(h('p', null, 'いま JRA のページに載っている開催はありません。'));
-      return;
-    }
-    list.replaceChildren(...meetings.map((m) => h('div', { className: 'meeting' },
-      h('h3', null, `${dateLabel(m.date)} ${m.meeting}回${TRACKS[m.track - 1]}${m.day}日`),
-      h('div', { className: 'races' }, Array.from({ length: 12 }, (_, i) => {
-        const race = { date: m.date, track: m.track, meeting: m.meeting, day: m.day, number: i + 1 };
-        return button(`${i + 1}R`, () => { dialog.close(); actions.chooseRace(race); }, '', { 'aria-pressed': String(Boolean(current) && raceId(current) === raceId(race)) });
-      })))));
   };
 }

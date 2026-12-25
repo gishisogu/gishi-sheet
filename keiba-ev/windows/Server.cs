@@ -306,7 +306,7 @@ namespace KeibaEv
 
         private static Problem Missing()
         {
-            return new Problem(503, "missing", "このパソコンに JV-Link が入っていません。オッズの取得には JRA-VAN Data Lab.(データラボ)の会員登録と JV-Link が必要です。") { TryOther = true };
+            return new Problem(503, "missing", "このパソコンに JV-Link が入っていません。オッズの取得には、JRA-VAN Data Lab.(データラボ)の JV-Link と利用キーが必要です。") { TryOther = true };
         }
 
         private static Problem Explain(string answer)

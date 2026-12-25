@@ -1,7 +1,7 @@
 // 画面の裏側の判断。どのレースか、どの予想を当てはめてよいか、どの馬券を見せるか。
 
 import { TYPES, TYPE_KEYS } from './engine.js';
-import { parseShortId } from './jra.js';
+import { raceId, raceLabel } from './race.js';
 
 export const SORTS = {
   growth: { label: 'おすすめ順', value: (b) => b.growth },
@@ -10,17 +10,33 @@ export const SORTS = {
   odds: { label: 'オッズが高い順', value: (b) => b.odds },
 };
 
-export const betId = (b) => `${b.type}:${b.key}`;
+// 画面で選べる条件
+export const EV_STEPS = [0.8, 1, 1.1, 1.2, 1.5, 2, 3];
+export const PROB_STEPS = [0, 0.001, 0.005, 0.01, 0.03, 0.05, 0.1, 0.2];
 
-/** 期待値と的中率の条件に合う馬券を選び、券種ごとの点数も数える。 */
-export function pickBets(bets, { type = 'all', minEv = 1, minProb = 0, sort = 'growth' }) {
-  const matched = bets.filter((b) => b.ev >= minEv && b.prob >= minProb);
+export const betId = (b) => `${b.type}:${b.key}`;
+const fits = (bet, { minEv = 1, minProb = 0 }) => bet.ev >= minEv && bet.prob >= minProb;
+export const countBets = (bets, settings) => bets.reduce((n, b) => n + fits(b, settings), 0);
+
+/**
+ * 期待値と的中率の条件に合う馬券を選び、券種ごとの点数も数える。
+ * sources はレースごとの計算結果 { race, bets, … } の並び。rows の 1 件は { bet, source }。
+ */
+export function pickBets(sources, { type = 'all', sort = 'growth', ...filter }) {
   const counts = Object.fromEntries(TYPE_KEYS.map((t) => [t, 0]));
-  for (const b of matched) counts[b.type]++;
+  const rows = [];
+  let total = 0;
+  for (const source of sources) {
+    for (const bet of source.bets) {
+      if (!fits(bet, filter)) continue;
+      counts[bet.type]++;
+      total++;
+      if (type === 'all' || bet.type === type) rows.push({ bet, source });
+    }
+  }
   const { value } = SORTS[sort];
-  const rows = matched.filter((b) => type === 'all' || b.type === type)
-    .sort((a, b) => value(b) - value(a) || b.ev - a.ev);
-  return { rows, counts, total: matched.length };
+  rows.sort((a, b) => value(b.bet) - value(a.bet) || b.bet.ev - a.bet.ev);
+  return { rows, counts, total };
 }
 
 /** 直前の更新では条件に届いていなかった馬券。 */
@@ -32,6 +48,7 @@ export function newlyMatched(before, after) {
 const pad = (n) => String(n).padStart(2, '0');
 const jst = (time) => new Date(time + 9 * 3600_000).toISOString();
 export const todayJst = (now = Date.now()) => jst(now).slice(0, 10).replace(/-/g, '');
+export const dayAfter = (date) => todayJst(startTime({ date }, '12:00') + 86400_000);
 
 /** 発走時刻(UTC のミリ秒)。 */
 export function startTime(race, clock) {
@@ -40,29 +57,29 @@ export function startTime(race, clock) {
   return Date.UTC(+race.date.slice(0, 4), +race.date.slice(4, 6) - 1, +race.date.slice(6), h - 9, m);
 }
 
-/**
- * 予想がどのレースのものか、候補を確からしい順に返す。
- * ページ本文の「中山11R」と、URL の 12 桁(年+場+回+日+R)の両方を見る。食い違えば 2 つ返す。
- */
-export function raceCandidates(hint, meetings, today = todayJst()) {
-  const out = [];
-  const add = (m, number) => {
-    if (!m || out.some((r) => r.date === m.date && r.track === m.track && r.number === number)) return;
-    out.push({ date: m.date, track: m.track, meeting: m.meeting, day: m.day, number });
-  };
-  if (hint.track && hint.number) {
-    // 本文の日付は記事の投稿日のこともあるので、合う開催が無ければ次の開催とみなす
-    const here = meetings.filter((m) => m.track === hint.track);
-    add(here.find((m) => m.date === hint.date) ?? here.find((m) => m.date >= today), hint.number);
+/** 出馬表にある発走時刻。まだ分からなければ、おおよその時刻(1R が 10 時、以後 30 分ごと)で代える。 */
+export const startOf = (race, cards) => startTime(race, cards[raceId(race)]?.info?.start);
+const begins = (race, cards) => startOf(race, cards) ?? startTime(race, '10:00') + (race.number - 1) * 30 * 60_000;
+export const inOrder = (races, cards) => [...races].sort((a, b) => begins(a, cards) - begins(b, cards) || a.track - b.track);
+export const isOver = (race, cards, now = Date.now()) => begins(race, cards) + 60_000 < now || Boolean(cards[raceId(race)]?.cancelled);
+
+/** 次に発走するレース。すべて終わっていれば最後のレース。 */
+export function nextRace(races, cards, now = Date.now()) {
+  const list = inOrder(races, cards);
+  return list.find((r) => !isOver(r, cards, now)) ?? list.at(-1) ?? null;
+}
+
+/** 裏で調べ直すレース。発走 30 分前からは 1 分、それまでは 3 分より古くなったもののうち、最も待たせているもの。 */
+export function nextToScan(races, boards, cards, now = Date.now()) {
+  let pick = null;
+  let longest = 1;
+  for (const race of races) {
+    if (isOver(race, cards, now)) continue;
+    const limit = begins(race, cards) - now < 30 * 60_000 ? 60_000 : 180_000;
+    const wait = (now - (boards.get(raceId(race))?.at ?? 0)) / limit;
+    if (wait > longest) [pick, longest] = [race, wait];
   }
-  const short = parseShortId(hint.shortId);
-  if (short) {
-    const listed = meetings.find((m) => m.date.startsWith(short.year) && m.track === short.track
-      && m.meeting === short.meeting && m.day === short.day);
-    // 開催一覧を読めなかったときは、本文の日付で補う
-    add(listed ?? (!meetings.length && hint.date?.startsWith(short.year) ? { ...short, date: hint.date } : null), short.number);
-  }
-  return out;
+  return pick;
 }
 
 const FIELD_KEYS = ['win', 'top2', 'top3'];
@@ -97,7 +114,7 @@ export function matchHorses(listed, predicted) {
 
 /** 更新に失敗した券種だけ、直前のオッズを時刻付きで残す。 */
 export function keepLastGood(previous, next) {
-  if (!previous || JSON.stringify(previous.race) !== JSON.stringify(next.race)) return { ...next, stale: {} };
+  if (!previous || raceId(previous.race) !== raceId(next.race)) return { ...next, stale: {} };
   const merged = { ...next, odds: { ...next.odds }, times: { ...next.times }, stale: {} };
   for (const type of Object.keys(next.failed)) {
     if (!previous.odds[type]) continue;
@@ -123,7 +140,7 @@ export function nextDelay({ setting, state, start, now = Date.now() }) {
   if (state === 'final') return null;
   if (!start) return setting;
   if (now > start + 20 * 60_000) return null;
-  return start - now < 10 * 60_000 ? Math.min(setting, 30) : setting;
+  return start - now < 10 * 60_000 ? Math.min(setting, 20) : setting;
 }
 
 /** 直前のオッズとの比較(単勝などの数字、複勝・ワイドの下限)。上がれば 1、下がれば -1。 */
@@ -133,22 +150,36 @@ export function direction(before, after) {
   return !(x > 0) || !(y > 0) || x === y ? 0 : y > x ? 1 : -1;
 }
 
-/** 表示しているオッズの時刻。JRA の表示時刻が読めなければ取得した時刻。 */
+/** 表示しているオッズの時刻。JRA-VAN の発表時刻が無ければ(締め切り後など)取得した時刻。 */
 export function oddsClock({ snapshot, fetchedAt }, type) {
   const times = snapshot?.times ?? {};
   return (times[type] ?? Object.values(times)[0])?.clock ?? (fetchedAt ? clockJst(fetchedAt) : null);
 }
 
+/** 発走まで 1 時間を切っているのに、届いたオッズが何分前のものか。 */
+function minutesLate({ race, snapshot }, now) {
+  const time = snapshot?.times.win;
+  const left = startTime(race, snapshot?.info?.start) - now;
+  if (!time?.clock || time.final || time.previousDay || !(left > 0 && left < 3600_000)) return 0;
+  return Math.floor((now - startTime(race, time.clock)) / 60_000);
+}
+
 /** 画面の上に出す注意。古い数字や欠けた数字を、最新のように見せないためのもの。 */
-export function noticesOf(state) {
-  const { snapshot, error, needKey, matched, prediction } = state;
+export function noticesOf(state, now = Date.now()) {
+  const { race, snapshot, error, matched, prediction, cards, races } = state;
   const out = [];
-  const add = (bad, text) => out.push({ bad, text });
-  if (needKey) add(true, `合言葉が${state.settings.key ? '違います' : '必要です'}。「設定」で入力してください。`);
-  else if (error) {
-    add(true, snapshot
-      ? `オッズを更新できていません。いま出ているのは ${oddsClock(state, 'win')} 時点の数字です。(${error})`
-      : `オッズを取得できません。(${error})`);
+  const add = (bad, text, action) => out.push({ bad, text, ...(action && { action }) });
+  if (error) {
+    add(true, snapshot && Object.keys(snapshot.odds).length
+      ? `オッズを更新できていません。いま出ているのは ${oddsClock(state, 'win')} 時点の数字です。${error.message}`
+      : `オッズを取得できません。${error.message}`, error.setup ? 'setup' : error.code === 'missing' ? 'install' : null);
+  } else if (minutesLate(state, now) >= 6) {
+    add(false, `JRA-VAN から届いているオッズが ${minutesLate(state, now)}分前のものです。買う前に JRA の画面でも確かめてください。`);
+  }
+  if (race && isOver(race, cards, now)) {
+    const next = nextRace(races.filter((r) => r.date === race.date), cards, now);
+    const cancelled = cards[raceId(race)]?.cancelled;
+    add(cancelled, `${raceLabel(race)}は${cancelled ? '中止になりました' : '発走しました'}。`, next && !isOver(next, cards, now) ? 'next' : null);
   }
   // 同じ理由で失敗した券種はまとめる
   const groups = new Map();

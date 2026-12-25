@@ -1,10 +1,11 @@
 // 予想を読み取る。HTML の表、貼り付けたテキスト(表のコピー・CSV・画像から認識した文字)に対応。
+// 1 ページに何レース分の表があっても、見出しの「中山 11R」などを頼りに全部読む。
 //
 // 使う数字は 勝率・連対率・複勝率 の 3 つ。見出しが無いときは、合計がおよそ
 // 100% / 200% / 300% になることを利用してどの列かを判定する。
 
 import { parseHtml, select, selectAll, tableGrid, textOf } from './html.js';
-import { TRACKS, parseShortId } from './jra.js';
+import { TRACKS, parseShortId } from './race.js';
 
 export const FIELDS = {
   win: { label: '勝率', total: 1 },
@@ -21,9 +22,9 @@ const HEADINGS = [
   ['name', /馬名|^出走馬$|^馬$/],
   ['top3', /複勝|[3三]着(以)?内|馬券(内|圏)|トップ3|top\s*3/i],
   ['top2', /連対|連率|[2二]着(以)?内|トップ2|top\s*2/i],
-  ['win', /勝率|単勝(率|確率|予測)|[1一]着(率|確率|予測)?$|勝つ確率|勝利確率|win/i],
+  ['win', /勝馬?率|単勝(率|確率|予測)|[1一]着(率|確率|予測)?$|勝つ確率|勝利確率|win/i],
 ];
-const TRACK_RE = new RegExp(`(${TRACKS.join('|')})\\s*(\\d{1,2})\\s*(?:R|レース)`);
+const TRACK_RE = new RegExp(`(${TRACKS.join('|')})\\s*(\\d{1,2})\\s*(?:R|レース)`, 'g');
 const NAME_RE = /^[ァ-ヴー・]{2,}$/;
 const MARK_RE = /^[◎○〇▲△☆★注消穴✓✔×-]+$/;
 
@@ -53,14 +54,23 @@ function toProbabilities(cells, total) {
   return values.map((v) => (v == null ? null : v / scale));
 }
 
+/** 見出しが 2 行に分かれている表(1 行目に列名、2 行目に「馬番」だけ、など)は重ねて 1 行にする。 */
+function headingAt(grid, r) {
+  const next = grid[r + 1] ?? [];
+  const filled = next.filter((c) => clean(c));
+  if (!filled.length || !filled.every(classify)) return { row: grid[r], from: r + 1 };
+  return { row: grid[r].map((c, i) => c || next[i] || ''), from: r + 2 };
+}
+
 function readTable(grid) {
   // 見出しの行: 馬番か馬名と、確率の列がそろっている最初の行
   for (let r = 0; r < Math.min(grid.length, 6); r++) {
-    const kinds = grid[r].map(classify);
+    const { row: heading, from } = headingAt(grid, r);
+    const kinds = heading.map(classify);
     if (!Object.keys(FIELDS).some((f) => kinds.includes(f))) continue;
     if (!kinds.includes('num') && !kinds.includes('name')) continue;
     const at = (kind) => kinds.indexOf(kind);
-    const rows = grid.slice(r + 1).map((row) => ({
+    const rows = grid.slice(from).map((row) => ({
       num: horseNumber(row[at('num')] ?? '') ?? (at('num') < 0 ? horseNumber(row[at('name')] ?? '') : null),
       name: at('name') >= 0 ? horseName(row[at('name')] ?? '') : null,
       mark: at('mark') >= 0 ? clean(row[at('mark')] ?? '') || null : null,
@@ -71,15 +81,15 @@ function readTable(grid) {
     for (const field of Object.keys(FIELDS)) {
       if (at(field) < 0) continue;
       const probs = toProbabilities(rows.map((x) => x.row[at(field)] ?? null), FIELDS[field].total);
-      if (probs) columns[field] = { heading: clean(grid[r][at(field)]), probs };
+      if (probs) columns[field] = { heading: clean(heading[at(field)]), probs };
     }
     if (Object.keys(columns).length) return { rows, columns };
   }
   return null;
 }
 
-/** 貼り付けた文字列。改行・タブ・空白のどれで区切られていても、馬番+馬名を目印に 1 頭ずつ切り出す。 */
-function readText(text) {
+/** 区切りの分からない文字列。馬番+馬名を目印に 1 頭ずつ切り出す。 */
+function readLoose(text) {
   const tokens = clean(text).split(/[\s|,、]+/).filter(Boolean);
   const starts = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -94,15 +104,15 @@ function readText(text) {
     num: s.num,
     name: s.name,
     mark: null,
-    cells: tokens.slice(s.from, starts[x + 1]?.before ?? tokens.length).map(numberIn).filter(Boolean),
+    cells: tokens.slice(s.from, starts[x + 1]?.before ?? tokens.length).map((t) => (/^[-\d.%]+$/.test(t) ? numberIn(t) : null)).filter(Boolean),
   }));
   // % の付いた数字があればそれだけを確率とみなす(オッズや斤量を拾わないため)
   const percentOnly = rows.filter((r) => r.cells.some((c) => c.percent)).length >= rows.length / 2;
   const cells = rows.map((r) => (percentOnly ? r.cells.filter((c) => c.percent) : r.cells));
   const width = Math.min(...cells.map((c) => c.length));
-  const heading = clean(tokens.slice(0, starts[0].before).join(' '));
-  const named = [...heading.matchAll(/複勝圏?内?率?|連対率?|[123]着(?:以)?内率?|(?:AI|推定|予測|単勝)*勝率/gi)]
-    .map((m) => ({ field: classify(m[0]), heading: m[0] })).filter((x) => FIELDS[x.field]);
+  // 表の直前にある列名。数字の列と同じ数だけあれば、並び順で対応させる
+  const named = tokens.slice(0, starts[0].before).map((t) => ({ field: classify(t), heading: t }))
+    .filter((x) => x.field in FIELDS || (x.field === 'skip' && !percentOnly)).slice(-width);
   const columns = {};
   for (let c = 0; c < width; c++) {
     const column = cells.map((r) => r[c]);
@@ -111,79 +121,145 @@ function readText(text) {
       const sum = column.reduce((a, x) => a + x.value, 0) / (column.some((x) => x.percent) || column.some((x) => x.value > 1) ? 100 : 1);
       field = Object.keys(FIELDS).find((f) => Math.abs(sum / FIELDS[f].total - 1) < 0.2) ?? null;
     }
-    if (!field || columns[field]) continue;
+    if (!(field in FIELDS) || columns[field]) continue;
     const probs = toProbabilities(column, FIELDS[field].total);
     if (probs) columns[field] = { heading: named.length === width ? named[c].heading : `${c + 1}列目(合計から判定)`, probs };
   }
   return Object.keys(columns).length ? { rows, columns } : null;
 }
 
-/** ページの文章や URL から、どのレースの予想かを読む。 */
-export function readRace(text, url = '') {
-  const t = text.normalize('NFKC');
-  const place = TRACK_RE.exec(t);
-  const date = /(20\d{2})[年/.-]\s*(\d{1,2})[月/.-]\s*(\d{1,2})/.exec(t);
-  const id = /(?:^|\D)(20\d{10})(?:\D|$)/.exec(url)?.[1];
-  return {
-    shortId: parseShortId(id) ? id : null,
-    track: place ? TRACKS.indexOf(place[1]) + 1 : null,
-    number: place ? +place[2] : null,
-    date: date ? `${date[1]}${date[2].padStart(2, '0')}${date[3].padStart(2, '0')}` : null,
+/** 貼り付けた文字列(1 レース分)。タブやカンマ区切りの表としてまず読み、だめなら目印で切り出す。 */
+function readText(text) {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  const separator = lines.some((l) => l.includes('\t')) ? '\t' : lines.some((l) => l.includes(',')) ? ',' : null;
+  if (separator) {
+    const grid = lines.map((l) => l.split(separator));
+    // 表の前に文章があってもよいように、見出しの行を探してから読む
+    const r = grid.findIndex((row) => row.length > 1 && row.map(classify).some((k) => k in FIELDS));
+    const result = readTable(grid.slice(Math.max(r, 0)));
+    if (result) return result;
+  }
+  return readLoose(text);
+}
+
+const shortIdIn = (url) => parseShortId(/(?:^|\D)(20\d{10})(?:\D|$)/.exec(url)?.[1]);
+
+/** 文字列の最後に出てくる「中山 11R」。 */
+function lastRace(text) {
+  const m = [...text.normalize('NFKC').matchAll(TRACK_RE)].at(-1);
+  return m ? { track: TRACKS.indexOf(m[1]) + 1, number: +m[2] } : null;
+}
+
+// 日付の書き方。上から順に試す。「12月26日 中山」のように競馬場と並んだものが開催日で、それ以外は投稿日のことが多い
+const DATES = [
+  new RegExp(String.raw`(?:(20\d{2})\s*[年/.-]\s*)?(\d{1,2})\s*[月/.-]\s*(\d{1,2})\s*日?\D{0,12}(?:${TRACKS.join('|')})`),
+  /(20\d{2})\s*[年/.-]\s*(\d{1,2})\s*[月/.-]\s*(\d{1,2})/,
+  /()(\d{1,2})\s*月\s*(\d{1,2})\s*日/,
+];
+
+/** 開催日。年が書かれていなければ、URL の 12 桁や題名の年で補う。 */
+export function readDate(title, text = '', url = '') {
+  const known = shortIdIn(url)?.year ?? /20\d{2}/.exec(title)?.[0] ?? /(20\d{2})\s*年/.exec(text)?.[1];
+  for (const source of [title, text].map((s) => s.normalize('NFKC'))) {
+    for (const pattern of DATES) {
+      const [, year, m, d] = pattern.exec(source) ?? [];
+      if ((year || known) && +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31) return `${year || known}${m.padStart(2, '0')}${d.padStart(2, '0')}`;
+    }
+  }
+  return null;
+}
+
+/** 予想サイトのトップページから、「12月26日 中山 … 予想」という題名の記事を新しい順に集める。 */
+export function findPosts(html, base) {
+  const posts = new Map();
+  for (const a of selectAll(parseHtml(html), 'a')) {
+    const title = textOf(a).replace(/\s+/g, ' ').trim();
+    const track = TRACKS.findIndex((t) => title.includes(t)) + 1;
+    if (!track || !title.includes('予想') || !a.attrs.href) continue;
+    const url = new URL(a.attrs.href, base).href;
+    const date = readDate(title, '', url);
+    if (date && !posts.has(url)) posts.set(url, { url, title, date, track });
+  }
+  return [...posts.values()].sort((a, b) => b.date.localeCompare(a.date));
+}
+
+/** HTML を上から順にたどり、予想の表と、その直前に書かれていたレースを集める。 */
+function readDocument(doc) {
+  const found = [];
+  const seen = { heading: null, text: null };
+  const walk = (node, inHeading) => {
+    for (const child of node.children) {
+      if (typeof child === 'string') {
+        const race = lastRace(child);
+        if (race) seen[inHeading ? 'heading' : 'text'] = race;
+      } else if (child.tag === 'table') {
+        const result = readTable(tableGrid(child));
+        if (result) found.push({ ...result, race: seen.heading ?? seen.text });
+        else walk(child, false); // 段組みのための表
+      } else if (/^h[1-6]$/.test(child.tag)) {
+        const race = lastRace(textOf(child)); // 見出しの中で文字が分かれていることがある
+        if (race) seen.heading = race;
+      } else if (!['script', 'style', 'title', 'head'].includes(child.tag)) walk(child, inHeading);
+    }
   };
+  walk(doc, false);
+  return found;
+}
+
+/** 文字列を「中山 11R」の所で区切り、レースごとに読む。 */
+function readSections(text) {
+  const plain = text.normalize('NFKC');
+  const marks = [...plain.matchAll(TRACK_RE)].map((m) => m.index);
+  const cuts = [0, ...marks, plain.length];
+  return cuts.slice(0, -1).map((start, i) => {
+    const section = plain.slice(start, cuts[i + 1]);
+    const result = readText(section);
+    return result && { ...result, race: lastRace(section) };
+  }).filter(Boolean);
 }
 
 /**
  * 予想を読む。input は HTML かテキスト。
- * 戻り値: { title, race, horses: [{ num, name, mark, win, top2, top3 }], columns, warnings }
+ * 戻り値: { title, races: [{ race: { date, track, number }, horses: [{ num, name, mark, win, top2, top3 }], columns, warnings }] }
+ * race の各項目は、分からなければ null。
  */
 export function readPrediction(input, { url = '' } = {}) {
   const isHtml = /<(?:table|html|body|div|p|td)\b/i.test(input);
-  let title = null;
-  let plain = input;
-  const found = [];
-  if (isHtml) {
-    const doc = parseHtml(input);
-    title = textOf(select(doc, 'h1')) || textOf(select(doc, 'title')) || null;
-    for (const table of selectAll(doc, 'table')) {
-      const result = readTable(tableGrid(table));
-      if (result) found.push(result);
-    }
-    const body = select(doc, 'article') ?? select(doc, 'main') ?? select(doc, 'body') ?? doc;
-    plain = textOf(body);
-  } else {
-    const lines = input.split(/\r?\n/).filter((l) => l.trim());
-    const separator = lines.some((l) => l.includes('\t')) ? '\t' : lines.some((l) => l.includes(',')) ? ',' : null;
-    const result = separator && readTable(lines.map((l) => l.split(separator)));
-    if (result) found.push(result);
-  }
-  if (!found.length) {
-    const result = readText(plain);
-    if (result) found.push(result);
-  }
+  const doc = isHtml ? parseHtml(input) : null;
+  const plain = isHtml ? textOf(doc) : input;
+  const pageTitle = isHtml ? textOf(select(doc, 'title')) : '';
+  let found = isHtml ? readDocument(doc) : [];
+  if (!found.length) found = readSections(plain);
 
-  // 勝率の表と複勝率の表が分かれているページもあるので、馬番で合わせる
-  const horses = new Map();
-  const columns = {};
-  for (const { rows, columns: cols } of found) {
-    for (const [field, col] of Object.entries(cols)) {
-      if (columns[field]) continue;
-      columns[field] = col.heading;
+  const date = readDate(pageTitle, plain.slice(0, 6000), url);
+  const inTitle = lastRace(pageTitle);
+  const inUrl = shortIdIn(url);
+
+  // 勝率の表と複勝率の表が分かれているページもあるので、同じレースの表は馬番で合わせる
+  const races = new Map();
+  for (const { rows, columns, race: near } of found) {
+    const place = near ?? inTitle ?? { track: inUrl?.track ?? null, number: inUrl?.number ?? null };
+    const key = `${place.track}-${place.number}`;
+    const entry = races.get(key) ?? { race: { date, track: place.track, number: place.number }, byNumber: new Map(), columns: {} };
+    races.set(key, entry);
+    for (const [field, column] of Object.entries(columns)) {
+      if (entry.columns[field]) continue;
+      entry.columns[field] = column.heading;
       rows.forEach((r, i) => {
-        const h = horses.get(r.num) ?? { num: r.num, name: null, mark: null, win: null, top2: null, top3: null };
+        const h = entry.byNumber.get(r.num) ?? { num: r.num, name: null, mark: null, win: null, top2: null, top3: null };
         h.name ??= r.name;
         h.mark ??= r.mark;
-        h[field] = col.probs[i];
-        horses.set(r.num, h);
+        h[field] = column.probs[i];
+        entry.byNumber.set(r.num, h);
       });
     }
   }
-  const list = [...horses.values()].sort((a, b) => a.num - b.num);
   return {
-    title,
-    race: readRace(`${title ?? ''} ${plain.slice(0, 4000)}`, url),
-    horses: list,
-    columns,
-    warnings: check(list, columns),
+    title: pageTitle.split(/\s[|｜–-]\s/)[0].trim() || null,
+    races: [...races.values()].map(({ race, byNumber, columns }) => {
+      const horses = [...byNumber.values()].sort((a, b) => a.num - b.num);
+      return { race, horses, columns, warnings: check(horses, columns) };
+    }),
   };
 }
 

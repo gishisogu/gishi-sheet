@@ -1,4 +1,4 @@
-# 期待値ボードを本物の Windows で確かめる
+# 期待値ボードを、本物の Windows と、iPhone の Safari と同じ種類のブラウザで確かめる
 name: keiba-ev
 on:
   push:
@@ -22,3 +22,16 @@ jobs:
         run: node --test test/windows/windows.test.mjs
         env:
           FAKE_JV_BUILD: ${{ runner.temp }}\fakejv
+          LIVE_SITE: 1
+  webkit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: keiba-ev
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install --no-save playwright && npx playwright install --with-deps webkit
+      - run: npm test
+        env:
+          BROWSER: webkit

@@ -1,24 +1,34 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  dateLabel, direction, keepLastGood, matchHorses, newlyMatched, nextDelay, oddsState, pickBets, raceCandidates,
-  startTime, todayJst,
+  countBets, dateLabel, dayAfter, direction, isOver, keepLastGood, matchHorses, newlyMatched, nextDelay, nextRace, nextToScan, noticesOf, oddsState,
+  pickBets, startTime, todayJst,
 } from '../public/lib/board.js';
 import { formatDuration, formatEv, formatOdds, formatProb } from '../public/lib/format.js';
+import { raceId } from '../public/lib/race.js';
 
 const bet = (type, key, prob, odds, growth) => ({ type, key, prob, odds, ev: prob * odds, growth });
 const bets = [bet('win', '4', 0.4, 2.9, 0.012), bet('win', '2', 0.2, 3, 0), bet('trifecta', '5-8-9', 0.00002, 236041.8, 0.00001), bet('trio', '2-4-15', 0.05, 24.7, 0.001)];
 
 test('条件に合う馬券を選び、並べ替え、券種ごとに数える', () => {
-  const all = pickBets(bets, {});
-  assert.deepEqual(all.rows.map((b) => b.key), ['4', '2-4-15', '5-8-9'], '資金効率では大穴が下に来る');
+  const keys = (options) => pickBets([{ bets }], options).rows.map((r) => r.bet.key);
+  const all = pickBets([{ bets }], {});
+  assert.deepEqual(keys({}), ['4', '2-4-15', '5-8-9'], 'おすすめ順では大穴が下に来る');
   assert.equal(all.counts.win, 1);
   assert.equal(all.total, 3);
-  assert.equal(pickBets(bets, { sort: 'ev' }).rows[0].key, '5-8-9');
-  assert.deepEqual(pickBets(bets, { minProb: 0.01 }).rows.map((b) => b.key), ['4', '2-4-15']);
-  const only = pickBets(bets, { type: 'trio' });
+  assert.equal(keys({ sort: 'ev' })[0], '5-8-9');
+  assert.deepEqual(keys({ minProb: 0.01 }), ['4', '2-4-15']);
+  const only = pickBets([{ bets }], { type: 'trio' });
   assert.deepEqual([only.rows.length, only.total], [1, 3]);
-  assert.equal(pickBets([{ ...bets[1], ev: 1 }], {}).total, 1, 'ちょうど 100% も含む');
+  assert.equal(countBets([{ ...bets[1], ev: 1 }], {}), 1, 'ちょうど 100% も含む');
+});
+
+test('何レース分でも 1 つの一覧にまとめて並べ、どのレースのものか分かる', () => {
+  const [a, b] = [{ id: 'a', bets: [bets[0], bets[1]] }, { id: 'b', bets: [bets[3], bet('win', '7', 0.3, 5, 0.05)] }];
+  const found = pickBets([a, b], {});
+  assert.deepEqual(found.rows.map((r) => [r.source.id, r.bet.key]), [['b', '7'], ['a', '4'], ['b', '2-4-15']]);
+  assert.equal(found.counts.win, 2);
+  assert.equal(countBets(a.bets, { minEv: 1 }) + countBets(b.bets, { minEv: 1 }), found.total);
 });
 
 test('新しく条件を満たした馬券だけに印を付ける', () => {
@@ -26,22 +36,51 @@ test('新しく条件を満たした馬券だけに印を付ける', () => {
   assert.equal(newlyMatched(null, new Set(['a'])).size, 0, '最初の読み込みでは付けない');
 });
 
-const meetings = [
-  { date: '20261226', track: 6, meeting: 5, day: 7, token: 'x' }, { date: '20261226', track: 9, meeting: 5, day: 7, token: 'x' },
-  { date: '20261227', track: 6, meeting: 5, day: 8, token: 'x' },
-];
-test('本文と URL から、日付付きのレースの候補を出す', () => {
-  const race = (number, day = 7) => ({ date: day === 7 ? '20261226' : '20261227', track: 6, meeting: 5, day, number });
-  const today = '20261226';
-  assert.deepEqual(raceCandidates({ shortId: '202606050712' }, meetings, today), [race(12)]);
-  assert.deepEqual(raceCandidates({ track: 6, number: 11, date: '20261227' }, meetings, today), [race(11, 8)]);
-  assert.deepEqual(raceCandidates({ track: 6, number: 11 }, meetings, '20261227'), [race(11, 8)], '過ぎた開催は選ばない');
-  assert.deepEqual(raceCandidates({ track: 6, number: 11, date: '20261225' }, meetings, today), [race(11)], '投稿日しか無いときは次の開催');
-  assert.deepEqual(raceCandidates({ shortId: '202606050712', track: 6, number: 11 }, meetings, today), [race(11), race(12)], '食い違えば本文を先に、両方返す');
-  assert.deepEqual(raceCandidates({ shortId: '202606050712', track: 6, number: 12 }, meetings, today), [race(12)]);
-  assert.deepEqual(raceCandidates({ shortId: '202605050712' }, meetings, today), [], '開催の無い競馬場');
-  assert.deepEqual(raceCandidates({}, meetings, today), []);
-  assert.deepEqual(raceCandidates({ shortId: '202606050712', date: '20261226' }, [], today), [race(12)], '開催一覧を読めなくても決められる');
+const race = (track, number, date = '20261226') => ({ date, track, number });
+const card = (r, start, cancelled = false) => [raceId(r), { race: r, info: { start }, horses: [], cancelled }];
+const at = (clock) => startTime({ date: '20261226' }, clock);
+
+test('次に発走するレースを選ぶ。中止と発走済みは飛ばす', () => {
+  const [n10, h11, n11] = [race(6, 10), race(9, 11), race(6, 11)];
+  const cards = Object.fromEntries([card(n10, '15:05'), card(h11, '15:30'), card(n11, '15:45')]);
+  const next = (clock, from = cards) => nextRace([n11, h11, n10], from, at(clock));
+  assert.deepEqual([next('09:00'), next('15:05'), next('15:07'), next('15:40')], [n10, n10, h11, n11]);
+  assert.deepEqual(next('17:00'), n11, '全部終わったら最後のレース');
+  assert.deepEqual(next('15:07', { ...cards, ...Object.fromEntries([card(h11, '15:30', true)]) }), n11);
+  assert.equal(nextRace([], cards), null);
+  assert.deepEqual(nextRace([race(6, 9), race(6, 1), race(6, 1, '20261227')], {}, at('10:30')), race(6, 9), '出馬表が読めなくても、おおよその時刻で選ぶ');
+  assert.equal(isOver(race(6, 1), {}, at('10:30')), true);
+});
+
+test('裏で調べる順番: 発走が近いレースを優先し、新しいものは調べ直さない', () => {
+  const [near, far, done] = [race(9, 11), race(6, 12), race(6, 9)];
+  const cards = Object.fromEntries([card(near, '15:30'), card(far, '16:25'), card(done, '14:35')]);
+  const now = at('15:10');
+  const pick = (ages) => nextToScan([done, far, near], new Map(Object.entries(ages).map(([id, seconds]) => [id, { at: now - seconds * 1000 }])), cards, now);
+  const [a, b] = [raceId(near), raceId(far)];
+  assert.deepEqual(pick({ [a]: 10 }), far, 'まだ一度も調べていないレース');
+  assert.deepEqual(pick({ [a]: 70, [b]: 170 }), near, '発走 30 分前からは 1 分ごと');
+  assert.deepEqual(pick({ [a]: 50, [b]: 190 }), far, 'それまでは 3 分ごと');
+  assert.equal(pick({ [a]: 50, [b]: 170 }), null);
+});
+
+test('注意: 古いオッズ、発走後、取得の失敗を黙っていない', () => {
+  const r = race(6, 11);
+  const info = { start: '15:45' };
+  const snapshot = { race: r, info, horses: [], odds: { win: { 1: 2 } }, times: { win: { clock: '15:20', final: false, previousDay: false } }, failed: {}, stale: {}, unread: 0 };
+  const state = { race: r, snapshot, races: [r, race(6, 12)], cards: Object.fromEntries([card(r, '15:45'), card(race(6, 12), '16:25')]), fetchedAt: at('15:21') };
+  const texts = (clock, change) => noticesOf({ ...state, ...change }, at(clock));
+  assert.deepEqual(texts('15:24'), []);
+  assert.match(texts('15:28')[0].text, /8分前のもの/);
+  const over = texts('15:50');
+  assert.deepEqual([over.length, over[0].action, over[0].text], [1, 'next', '中山11Rは発走しました。']);
+  assert.equal(texts('15:50', { races: [r] })[0].action, undefined, '次のレースが無ければ案内しない');
+  const error = Object.assign(new Error('利用キーが設定されていません。'), { setup: true });
+  const [failed] = texts('15:21', { error });
+  assert.deepEqual([failed.bad, failed.action], [true, 'setup']);
+  assert.match(failed.text, /いま出ているのは 15:20 時点の数字です。利用キー/);
+  assert.match(texts('15:21', { error, snapshot: null })[0].text, /^オッズを取得できません。利用キー/);
+  assert.equal(texts('15:21', { error: Object.assign(new Error('入っていません。'), { code: 'missing' }) })[0].action, 'install');
 });
 
 test('別のレースの予想は当てはめない', () => {
@@ -59,7 +98,7 @@ test('別のレースの予想は当てはめない', () => {
 });
 
 test('一部の更新に失敗したら、その券種だけ直前の値を残して印を付ける', () => {
-  const race = { date: '20261226', number: 11 };
+  const race = { date: '20261226', track: 6, number: 11 };
   const old = { race, info: {}, horses: [{ num: 1 }], odds: { win: { 1: 2 }, trio: { a: 9 } }, times: { win: { clock: '10:00' }, trio: { clock: '10:00' } }, failed: {} };
   const next = { race, info: {}, horses: [{ num: 1 }], odds: { win: { 1: 3 } }, times: { win: { clock: '10:01' } }, failed: { trio: '混雑' } };
   const merged = keepLastGood(old, next);
@@ -75,9 +114,8 @@ test('更新の間隔: 発走が近づくと短く、確定したら止める', 
   assert.equal(new Date(start).toISOString(), '2026-12-26T06:45:00.000Z');
   const at = (minutes, extra) => nextDelay({ setting: 60, state: 'live', start, now: start + minutes * 60_000, ...extra });
   assert.equal(at(-60), 60);
-  assert.equal(at(-5), 30);
-  assert.equal(at(-5, { setting: 20 }), 20);
-  assert.equal(at(3), 30, '締切後も確定までは見に行く');
+  assert.equal(at(-5), 20);
+  assert.equal(at(3), 20, '締切後も確定までは見に行く');
   assert.equal(at(30), null);
   assert.equal(at(3, { state: 'final' }), null);
 });
@@ -94,6 +132,7 @@ test('オッズの状態と変化の向き', () => {
 test('日付と数字の表示', () => {
   assert.equal(todayJst(Date.UTC(2026, 11, 25, 18, 20)), '20261226');
   assert.equal(dateLabel('20261226'), '12/26(土)');
+  assert.deepEqual([dayAfter('20261226'), dayAfter('20261231')], ['20261227', '20270101']);
   assert.deepEqual([2.9, 1945, 35406.2, 999999.9, undefined].map(formatOdds), ['2.9', '1,945.0', '35,406', '99万超', '–']);
   assert.deepEqual([0.234, 0.0123, 0.0042, 0.00042, 0.000001, 0].map(formatProb), ['23.4%', '1.2%', '0.42%', '0.042%', '0.001%未満', '0%']);
   assert.deepEqual([1, 1.2899, 28.7].map(formatEv), ['100%', '128%', '2,870%']);

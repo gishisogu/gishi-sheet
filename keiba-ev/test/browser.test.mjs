@@ -1,137 +1,187 @@
-// 実際のブラウザで、模擬 JRA と模擬の予想ページを相手に通しで確かめる。
+// 実際のブラウザで、パソコン側プログラムと予想サイトの代役を相手に通しで確かめる。
 // Playwright が入っていない環境では飛ばす(アプリ自体は何も入れずに動く)。
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { after, before, beforeEach, test } from 'node:test';
 import { evaluate } from '../public/lib/engine.js';
-import { createRelay } from '../relay.mjs';
-import { start } from '../server.mjs';
+import { parseOdds } from '../public/lib/jv.js';
+import { parseRaceId, raceId } from '../public/lib/race.js';
+import { SITE, blogPage, topPage } from './blog.mjs';
+import { dayRecords, oddsRecords } from './jvdata.mjs';
 import { makeMarket, videoField } from './market.mjs';
-import { oddsPage, startMockJra } from './mock-jra.mjs';
+import { NOT_YET, problem, startMockPc } from './mock-pc.mjs';
 
-let chromium;
+let engine; // BROWSER=webkit で、iPhone の Safari と同じ種類のブラウザになる
 try {
-  ({ chromium } = createRequire(import.meta.url)('playwright'));
+  engine = createRequire(import.meta.url)('playwright')[process.env.BROWSER ?? 'chromium'];
 } catch { /* 下で skip する */ }
-const options = { skip: chromium ? false : 'Playwright がありません', timeout: 40_000 };
+const options = { skip: engine ? false : 'Playwright がありません', timeout: 40_000 };
 
 const TODAY = '20261226';
-const NOW = Date.UTC(2026, 11, 25, 18, 20); // 日本時間 12/26 03:20
-const BLOG = 'https://aikeiba-blog.com/202606050712-2/'; // URL は 12R、本文は 11R
-const NAMES = 'アイウエオカキクケコサシスセソタチ'.split('').map((c) => `${c}テストホース`);
-const market = videoField();
-const drift = (shift) => {
-  const x = market.map((p, i) => p * (1 + shift * Math.sin(i * 1.7 + 1)));
+const NOW = Date.UTC(2026, 11, 26, 6, 0); // 日本時間 12/26 15:00
+const STARTS = { 9: '14:20', 10: '14:55', 11: '15:30', 12: '16:10' };
+const race = (track, number) => ({ date: TODAY, track, number });
+const ID = raceId(race(6, 11)); // 主に見るレース: 中山11R(15:45 発走)
+const clockOf = ({ track, number }) => (track === 6 && number === 11 ? '15:45' : STARTS[number]);
+
+// レースごとに違う馬・違うオッズにして、取り違えたら必ず食い違うようにする
+const field = videoField();
+const mix = (values, by) => {
+  const x = values.map((p, i) => p * (1 + by(i)));
   const total = x.reduce((a, b) => a + b, 0);
   return x.map((p) => p / total);
 };
-const tilt = market.map((p, i) => p * (1 + 0.4 * Math.sin(i * 2.3)));
-const model = tilt.map((p) => +(p / tilt.reduce((a, b) => a + b, 0)).toFixed(4));
-const table = (names = NAMES) => `<table><tr><th>印</th><th>馬番</th><th>馬名</th><th>AI勝率</th></tr>${
-  model.map((p, i) => `<tr><td>${i ? '' : '◎'}</td><td>${i + 1}</td><td>${names[i]}</td><td>${(p * 100).toFixed(2)}%</td></tr>`).join('')}</table>`;
-const blog = `<!DOCTYPE html><title>AI予想</title><h1>【AI予想】中山11R テスト記念</h1><time>2026年12月26日</time>${table()}`;
+const LETTERS = 'アイウエオカキクケコサシスセソタチ';
+const nameOf = ({ track, number }, i) => `${LETTERS[i]}${LETTERS[number]}${track === 6 ? 'ナカヤマ' : 'ハンシン'}`;
+const own = ({ track, number }) => mix(field, (i) => 0.3 * Math.sin(i * number + track));
+const marketOf = (r, shift = 0) => makeMarket(mix(own(r), (i) => shift * Math.sin(i * 1.7 + 1)));
+const predicted = (r) => {
+  const win = mix(own(r), (i) => 0.4 * Math.sin(i * 2.3 + r.number));
+  const top3 = makeMarket(win).prob.top3;
+  return win.map((p, i) => ({ num: i + 1, name: nameOf(r, i), win: +p.toFixed(6), top3: +top3[i].toFixed(6) }));
+};
+const expected = (r, shift = 0) => evaluate(
+  predicted(r).map(({ num, win, top3 }) => ({ num, frame: null, win, top2: null, top3 })), parseOdds(oddsRecords(r, marketOf(r, shift).odds), r).odds,
+).bets.filter((b) => b.ev >= 1);
+const points = (bets) => bets.length.toLocaleString('ja-JP');
+
+const posts = [[9, '阪神', '202609050712'], [6, '中山', '202606050712']].map(([track, name, id]) => ({
+  track, name, url: `${SITE}${id}-2/`, title: `【2026 AI予想】12月26日 ${name} 全レース 競馬予想`,
+}));
+const pages = new Map([[SITE, topPage(posts)], ...posts.map(({ track, name, url }) => [url, blogPage({
+  day: '12月26日', track: name, races: Object.keys(STARTS).map((n) => ({ number: +n, horses: predicted(race(track, +n)) })),
+})])]);
+
+const site = {
+  status: { local: true, lan: ['http://192.168.1.23:8787'] },
+  day: (date) => {
+    if (site.fail) return site.fail;
+    if (date !== TODAY) return NOT_YET;
+    return Buffer.concat([6, 9].flatMap((track) => Object.keys(STARTS).map((n) => {
+      const r = race(track, +n);
+      return dayRecords(r, { name: `テスト${n}Ｒ`, start: clockOf(r).replace(':', ''), names: LETTERS.split('').map((_, i) => nameOf(r, i)), scratched: raceId(r) === ID ? site.scratched : [] });
+    })));
+  },
+  odds: (id) => {
+    if (site.fail) return site.fail;
+    if (site.closed?.includes(id)) return NOT_YET;
+    const mine = id === ID;
+    return oddsRecords(parseRaceId(id), marketOf(parseRaceId(id), mine ? site.shift : 0).odds, { time: `1226${site.time}`, ...(mine && { kind: site.kind, scratched: site.scratched, only: site.only }) });
+  },
+  page: (url) => pages.get(url) ?? problem(502, 'http', 'ページを読めません(HTTP 404)。'),
+};
 
 let browser;
-let jra;
-let server;
+let pc;
 let page;
 let errors;
-const site = { requests: [], meetings: [{ date: TODAY, track: 6, meeting: 5, day: 7 }, { date: TODAY, track: 9, meeting: 5, day: 7 }] };
-let elapsed = 0;
-
-site.pages = (screen, race) => oddsPage(screen, race, makeMarket(drift(site.shift)), {
-  names: race.number === 11 && race.track === 6 ? NAMES : NAMES.map((n) => `ベツ${n}`), time: site.time, scratched: site.scratched,
-});
-
-const expected = (shift, minEv = 1) => {
-  const horses = model.map((win, i) => ({ num: i + 1, frame: null, win, top2: null, top3: null }));
-  return evaluate(horses, makeMarket(drift(shift)).odds).bets.filter((b) => b.ev >= minEv);
-};
+let busy; // 返事を待っている通信の数
 const text = (selector) => page.locator(selector).first().innerText();
 const until = (selector, pattern) => page.waitForFunction(([s, p]) => new RegExp(p).test(document.querySelector(s)?.textContent ?? ''), [selector, pattern]);
-/** ブラウザと中継の時計をそろえて進める。 */
+const show = (view) => page.click(`#tabs [data-view=${view}]`);
+const asked = (id = ID) => site.requests.filter((x) => x.includes(`/api/odds?race=${id}`)).length;
+/** 時計を進める。通信の返事は実時間で届くので、そのつど待つ。 */
 async function pass(seconds) {
-  elapsed += seconds * 1000;
-  await page.clock.fastForward(seconds * 1000);
+  for (let i = 0; i < seconds; i++) {
+    await page.clock.runFor(1000);
+    while (busy) await new Promise((resolve) => { setTimeout(resolve, 3); });
+  }
 }
-async function open({ relayEnv = {}, viewport = { width: 390, height: 700 } } = {}) {
-  server?.close();
-  server?.closeAllConnections();
-  const fetchImpl = async (url, init) => (url.startsWith('https://aikeiba-blog.com/')
-    ? new Response(site.blog, { headers: { 'content-type': 'text/html; charset=UTF-8' } }) : fetch(url, init));
-  const relay = createRelay({ JRA_BASE: jra.base, ...relayEnv }, { fetchImpl, now: () => NOW + elapsed });
-  server = await start({ port: 0, host: '127.0.0.1', relay });
+async function open({ viewport = { width: 390, height: 700 } } = {}) {
   const context = await browser.newContext({ viewport, locale: 'ja-JP', timezoneId: 'America/New_York' }); // 端末の時差に影響されないこと
   page = await context.newPage();
   page.setDefaultTimeout(6000);
   page.on('pageerror', (e) => errors.push(String(e)));
-  page.on('console', (m) => { if (m.type() === 'error' && !/status of (401|502)/.test(m.text())) errors.push(m.text()); });
+  busy = 0;
+  page.on('request', () => { busy++; });
+  for (const end of ['requestfinished', 'requestfailed']) page.on(end, () => { busy--; });
+  page.on('console', (m) => { if (m.type() === 'error' && !/status of (404|502)/.test(m.text())) errors.push(m.text()); });
   await page.clock.install({ time: NOW });
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.goto(pc.url);
 }
-async function readBlog() {
-  await page.click('#tabs [data-view=prediction]');
-  await page.fill('input[type=url]', BLOG);
-  await page.click('#prediction form button');
-  await until('#prediction .message', '読み取りました');
-  await until('#odds-time', '時点');
-  await page.click('#tabs [data-view=bets]');
+/** 開いて、中山11R を選ぶところまで。 */
+async function openRace() {
+  await open();
+  await until('#race', '\\d+R');
+  await page.click('#race');
+  await page.click(`#picker [data-race="${ID}"]`);
+  await until('#race', '中山11R');
+  await until('#odds-time', '時点|最終|発売前|取得');
 }
 
 before(async () => {
-  if (!chromium) return;
-  [browser, jra] = await Promise.all([chromium.launch(), startMockJra(site)]);
+  if (!engine) return;
+  [browser, pc] = await Promise.all([engine.launch(), startMockPc(site)]);
 });
 beforeEach(() => {
-  Object.assign(site, { shift: 0, time: '3時18分現在オッズ', fail: null, scratched: [], blog });
-  elapsed = 0;
+  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, requests: [] });
   errors = [];
 });
 after(async () => {
   await browser?.close();
-  server?.close();
-  server?.closeAllConnections();
-  await jra?.close();
+  pc?.close();
 });
 
-test('予想の URL を入れると、馬名の合うレースを選び、全点の期待値を出す', options, async () => {
+test('開くだけで、きょうの全予想を読み、次のレースの買い目を全点から出す', options, async () => {
   await open();
-  assert.match(await text('#bets .empty'), /はじめに予想を読み込みます/);
-  await readBlog();
-  assert.equal(await text('#race'), '中山11R', 'URL の 12R ではなく、馬名の合う 11R');
-  assert.match(await page.locator('#prediction .message').first().textContent(), /食い違っていた\(もう一方は中山12R\)/);
-  assert.match(await text('#odds-time'), /オッズ\s*03:18\s*時点/);
-  assert.equal(await text('#start'), '15:45発走');
-  const want = expected(0);
-  assert.equal(await text('#bets .summary'), `全5,374点を計算し、条件に合うのは ${want.length}点`);
+  await until('#bets .summary', '条件に合うのは');
+  assert.equal(await text('#race'), '阪神11R', '15:00 に開いたら、次に発走する 15:30 のレース');
+  assert.match(await text('#start'), /^15:30発走 あと(30|29)分$/);
+  assert.match(await text('#odds-time'), /オッズ\s*14:59\s*時点/);
+  const want = expected(race(9, 11));
+  assert.equal(await text('#bets .summary'), `全5,374点を計算し、条件に合うのは ${points(want)}点`);
   await page.selectOption('#bets select >> nth=2', 'ev');
   const best = want.sort((a, b) => b.ev - a.ev)[0];
   const row = page.locator('.bet').first();
-  assert.equal(await row.locator('button').getAttribute('data-bet'), `${best.type}:${best.key}`);
-  assert.equal(await row.locator('.ev').innerText(), `${Math.floor(best.ev * 100).toLocaleString('ja-JP')}%`);
+  assert.equal(await row.locator('button').getAttribute('data-bet'), `${raceId(race(9, 11))}:${best.type}:${best.key}`);
+  assert.equal(await row.locator('.ev').innerText(), `${Math.floor(best.ev * 100 + 1e-9).toLocaleString('ja-JP')}%`);
   await row.click();
   assert.match(await text('.detail'), /見送りの目安/);
   assert.equal(await page.locator('.new').count(), 0);
   await page.click('#bets .chips >> text="3連単"');
   assert.equal(await page.locator('.bet').count(), Math.min(100, want.filter((b) => b.type === 'trifecta').length));
+  const reads = site.requests.filter((x) => x.includes('/api/page')).length;
   await page.reload();
   await until('#bets .summary', '全5,374点');
-  assert.equal(await text('#race'), '中山11R', '開き直しても覚えている');
+  assert.equal(site.requests.filter((x) => x.includes('/api/page')).length, reads, '予想は覚えているので読み直さない');
+  assert.deepEqual(errors, []);
+});
+
+test('ほかのレースも裏で調べ、全レースの買い目を 1 つの一覧で見せる', options, async () => {
+  await open();
+  await until('#bets .summary', '条件に合うのは');
+  await pass(10);
+  const left = [race(9, 11), race(6, 11), race(6, 12), race(9, 12)];
+  const wants = left.map((r) => expected(r));
+  const total = points(wants.flat());
+  assert.deepEqual(await page.locator('[aria-label=レース] .chip').allTextContents(),
+    [`全レース${total}`, ...['阪神11R15:30', '中山11R15:45', '中山12R16:10', '阪神12R16:10'].map((label, i) => label + points(wants[i]))]);
+  await page.click('text=全レース');
+  assert.equal(await text('#bets .summary'), `これから発走する4レースの全21,496点を計算し、条件に合うのは ${total}点`);
+  await page.selectOption('#bets select >> nth=2', 'ev');
+  const best = left.flatMap((r, i) => wants[i].map((b) => [r, b])).sort((a, b) => b[1].ev - a[1].ev)[0];
+  const row = page.locator('.bet').first();
+  assert.equal(await row.locator('button').getAttribute('data-bet'), `${raceId(best[0])}:${best[1].type}:${best[1].key}`);
+  await row.click();
+  await page.click('.detail button');
+  await until('#race', `${best[0].track === 6 ? '中山' : '阪神'}${best[0].number}R`);
+  assert.match(await text('#bets .summary'), /^全5,374点/);
+  assert.ok(site.requests.every((x) => !x.includes(raceId(race(6, 9)))), '発走済みのレースは調べない');
   assert.deepEqual(errors, []);
 });
 
 test('オッズが動くと自動で計算し直し、上がり下がりと新しい買い目を示す', options, async () => {
-  await open();
-  await readBlog();
-  Object.assign(site, { shift: 0.08, time: '3時19分現在オッズ' });
-  const asked = site.requests.length;
-  await pass(50);
-  assert.equal(site.requests.length, asked, '1分たつまでは取りに行かない');
-  await pass(11);
-  await until('#odds-time', '03:19');
+  await openRace();
+  await until('#bets .summary', '条件に合うのは');
+  Object.assign(site, { shift: 0.08, time: '1500' });
+  const before = asked();
+  await pass(25);
+  assert.equal(asked(), before, '30 秒たつまでは取りに行かない');
+  await pass(6);
+  await until('#odds-time', '15:00');
   const ids = (bets) => new Set(bets.map((b) => `${b.type}:${b.key}`));
-  const [old, now] = [ids(expected(0)), ids(expected(0.08))];
-  assert.equal(await text('#bets .summary b'), `${now.size}点`);
+  const [old, now] = [ids(expected(race(6, 11))), ids(expected(race(6, 11), 0.08))];
+  assert.equal(await text('#bets .summary b'), `${points([...now])}点`);
   while (await page.locator('#bets .more').isVisible()) await page.click('#bets .more');
   assert.equal(await page.locator('.new').count(), [...now].filter((id) => !old.has(id)).length);
   assert.match(await page.locator('#strip').innerText(), /[▲▼]/);
@@ -139,108 +189,126 @@ test('オッズが動くと自動で計算し直し、上がり下がりと新�
 });
 
 test('更新に失敗したら、古い数字であることを時刻付きで示し、直れば元に戻る', options, async () => {
-  await open();
-  await readBlog();
-  Object.assign(site, { time: '3時19分現在オッズ', fail: new Set(['8']) });
-  await pass(61);
-  await until('#alerts', '3連単は更新できず、03:18 時点の数字のまま');
-  assert.match(await text('#odds-time'), /03:19/, 'ほかの券種は新しくなる');
-  site.fail = new Set(['1', '3', '4', '5', '6', '7', '8']);
-  site.time = '3時20分現在オッズ';
-  await pass(61);
-  await until('#alerts', 'オッズを更新できていません。いま出ているのは 03:19 時点');
+  await openRace();
+  await until('#bets .summary', '全5,374点');
+  Object.assign(site, { time: '1500', only: ['O1', 'O2', 'O3', 'O4', 'O5'] });
+  await pass(31);
+  await until('#alerts', '3連単は更新できず、14:59 時点の数字のまま');
+  assert.match(await text('#odds-time'), /15:00/, 'ほかの券種は新しくなる');
+  Object.assign(site, { time: '1501', only: null, fail: problem(502, '-411', 'JRA-VAN のサーバーが混み合っています。') });
+  await pass(31);
+  await until('#alerts', 'オッズを更新できていません。いま出ているのは 15:00 時点の数字です。JRA-VAN のサーバーが混み合っています');
   assert.equal(await page.locator('#lamp').getAttribute('data-state'), 'error');
   assert.match(await text('#bets .summary'), /全5,374点/, '直前の数字は残す');
   site.fail = null;
-  await pass(31);
-  await until('#odds-time', '03:20');
+  await pass(21);
+  await until('#odds-time', '15:01');
   assert.equal(await page.locator('#alerts').innerText(), '');
   assert.deepEqual(errors, []);
 });
 
-test('最終オッズになったら自動更新を止める。取消馬がいれば知らせる', options, async () => {
-  Object.assign(site, { time: '最終オッズ', scratched: [4] });
+test('利用キーが無いときは、理由と、設定を開くボタンを出す', options, async () => {
+  site.fail = problem(502, '-303', '利用キーが設定されていません。', true);
   await open();
-  await readBlog();
-  assert.match(await text('#odds-time'), /最終オッズ/);
-  assert.equal(await text('#next'), '自動更新は終了');
-  assert.match(await text('#alerts'), /取消・除外: 4番/);
-  assert.match(await page.locator('#strip li').nth(3).innerText(), /取消/);
-  const asked = site.requests.length;
-  await pass(600);
-  assert.equal(site.requests.length, asked);
+  await until('#alerts', '利用キーが設定されていません');
+  await page.click('#alerts >> text=JV-Link の設定を開く');
+  await until('#alerts button', '設定画面を開きました');
+  assert.ok(site.requests.includes('POST /api/setup?'));
+  site.fail = null;
+  await pass(21);
+  await until('#bets .summary', '全5,374点');
+  assert.equal(await page.locator('#alerts').innerText(), '');
   assert.deepEqual(errors, []);
 });
 
-test('別のレースの予想を当てはめようとしたら計算しない', options, async () => {
+test('最終オッズになったら自動更新を止め、次のレースへ進める。取消馬がいれば知らせる', options, async () => {
+  await openRace();
+  await until('#bets .summary', '全5,374点');
+  Object.assign(site, { kind: '4', time: '1546', scratched: [4] });
+  await page.clock.fastForward(47 * 60_000); // 画面を消していて、15:47 に戻ってきた
+  await pass(5);
+  assert.match(await text('#odds-time'), /最終オッズ/);
+  assert.equal(await text('#next'), '自動更新は終了');
+  assert.match(await text('#start'), /発走済み/);
+  assert.match(await page.locator('#strip li').nth(3).innerText(), /取消/);
+  assert.match(await page.locator('#alerts').innerText(), /取消・除外: 4番/);
+  const before = asked();
+  await pass(120);
+  assert.equal(asked(), before);
+  await page.click('#alerts >> text=次の中山12R(16:10発走)を見る');
+  await until('#bets .summary', '全5,374点');
+  assert.equal(await text('#race'), '中山12R');
+  assert.deepEqual(errors, []);
+});
+
+test('発売前のレースと、予想の無いレース', options, async () => {
+  site.closed = [raceId(race(6, 12))];
   await open();
+  await until('#bets .summary', '全5,374点');
   await page.click('#race');
-  await page.click('#picker .meeting >> nth=1 >> text="9R"');
+  await page.click(`#picker [data-race="${site.closed[0]}"]`);
+  await until('#odds-time', '発売前');
+  assert.match(await text('#bets .empty'), /まだオッズが出ていません/);
+  await show('prediction');
+  await page.click('text=この予想を消す');
+  site.closed = null;
+  await show('bets');
+  await pass(31);
   await until('#odds-time', '時点');
-  assert.match(await text('#bets .empty'), /阪神9Rの予想がまだありません/);
-  await page.click('#tabs [data-view=prediction]');
-  await page.fill('textarea', NAMES.map((n, i) => `${i + 1}\t${n}\t${(model[i] * 100).toFixed(1)}%`).join('\n'));
+  assert.match(await text('#bets .empty'), /中山12Rの予想がまだありません/);
+  assert.deepEqual(errors, []);
+});
+
+test('別のレースの予想を貼り付けても、馬名が違えば計算しない', options, async () => {
+  await openRace();
+  await show('prediction');
+  await page.fill('textarea', predicted(race(9, 9)).map((x) => `${x.num}\t${x.name}\t${(x.win * 100).toFixed(1)}%`).join('\n'));
   await page.click('text="読み取る"');
   await until('#alerts', '別のレースの予想と判断し、計算を止めました');
-  await page.click('#tabs [data-view=bets]');
+  await show('bets');
   assert.match(await text('#bets .empty'), /予想とレースが合っていません/);
   assert.equal(await page.locator('.bet').count(), 0);
   assert.deepEqual(errors, []);
 });
 
-test('表の貼り付けと、数字の手直しで計算できる', options, async () => {
-  await open();
-  await page.click('#race');
-  await page.click('#picker .meeting >> nth=0 >> text="11R"');
-  await until('#odds-time', '時点');
-  await page.click('#tabs [data-view=prediction]');
+test('表の貼り付けと、数字の手直しで計算できる。直した予想は自動で上書きしない', options, async () => {
+  await openRace();
+  await show('prediction');
+  await page.click('text=この予想を消す');
   assert.equal(await page.locator('.input-table input').count(), 17 * 3, '予想が無くても手で入れられる');
+  const rows = predicted(race(6, 11));
   await page.evaluate((html) => {
     const data = new DataTransfer();
     data.setData('text/html', html);
     data.setData('text/plain', 'くずれた文字');
     document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-  }, table());
-  await until('#prediction .block:nth-child(2) .message', '中山11Rの予想として、17頭分\\(勝率\\)を読み取りました');
-  const count = () => page.locator('#bets .chip b').first().textContent();
-  const first = await count();
-  assert.equal(first, String(expected(0).length));
+  }, `<table><tr><th>馬番</th><th>馬名</th><th>勝馬率</th><th>三着内率</th></tr>${rows.map((x) => `<tr><td>${x.num}</td><td>${x.name}</td><td>${x.win}</td><td>${x.top3}</td></tr>`).join('')}</table>`);
+  await until('#prediction', '中山11Rの17頭分の予想\\(勝率・複勝率\\)を読み取りました');
+  await show('bets');
+  assert.equal(await text('#bets .summary b'), `${points(expected(race(6, 11)))}点`);
+  await show('prediction');
   const box = page.locator('.input-table input').first();
   await box.fill('60');
   await page.keyboard.press('Tab');
-  assert.notEqual(await count(), first);
   assert.match(await text('#alerts'), /勝率の合計が \d+% です/);
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), '1番の連対率(%)', '入力欄が作り直されない');
   await box.fill('abc');
   await page.keyboard.press('Tab');
   assert.equal(await box.getAttribute('aria-invalid'), 'true');
-  await page.click('text=この予想を消す');
-  await page.click('#tabs [data-view=bets]');
-  assert.match(await text('#bets .empty'), /予想がまだありません/);
-  assert.deepEqual(errors, []);
-});
-
-test('合言葉を設定したサーバーでは、入れるまで何も取れない', options, async () => {
-  await open({ relayEnv: { ACCESS_KEY: 'himitsu' } });
-  await page.click('#race');
-  await until('#picker', '合言葉が必要です');
-  await page.click('#picker >> text=閉じる');
-  await page.click('#tabs [data-view=settings]');
-  await page.fill('#access-key', 'chigau');
-  await page.keyboard.press('Tab');
-  await page.click('#race');
-  await until('#alerts', '合言葉が違います');
-  await page.click('#picker >> text=閉じる');
-  await page.fill('#access-key', 'himitsu');
-  await page.keyboard.press('Tab');
-  await readBlog();
-  assert.match(await text('#bets .summary'), /全5,374点/);
+  await page.evaluate(() => { const s = JSON.parse(localStorage['keiba-ev']); delete s.predictions['202612260612']; localStorage['keiba-ev'] = JSON.stringify(s); });
+  await page.reload();
+  await until('#race', '中山11R');
+  await page.waitForFunction(() => '202612260612' in JSON.parse(localStorage['keiba-ev']).predictions); // 足りないレースの予想だけ読み足す
+  await show('prediction');
+  assert.equal(await box.inputValue(), '60');
   assert.deepEqual(errors, []);
 });
 
 test('スマホ・小さいスマホ・パソコンの幅で横にはみ出さない', options, async () => {
-  await open();
-  await readBlog();
+  await openRace();
+  await until('#bets .summary', '全5,374点');
+  await pass(10);
+  await page.click('text=全レース');
   for (const width of [320, 375, 430, 1000, 1440]) {
     await page.setViewportSize({ width, height: 800 });
     for (const view of ['bets', 'odds', 'prediction', 'settings']) {
@@ -251,5 +319,7 @@ test('スマホ・小さいスマホ・パソコンの幅で横にはみ出さ�
       assert.ok(content <= screen, `${width}px の ${view}: ${content}px`);
     }
   }
+  await show('settings');
+  assert.match(await text('#settings'), /http:\/\/192\.168\.1\.23:8787/);
   assert.deepEqual(errors, []);
 });

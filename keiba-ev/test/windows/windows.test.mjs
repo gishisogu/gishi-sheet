@@ -119,3 +119,11 @@ test('JV-Link が使えない理由を日本語で伝える', options, async () 
   assert.deepEqual([key.code, key.setup], ['-303', true]);
   app.stop();
 });
+
+test('本物の予想サイトを Windows から読める', { ...options, skip: options.skip || (process.env.LIVE_SITE ? false : 'LIVE_SITE のときだけ') }, async () => {
+  const app = await start([], {});
+  const { status, body } = await app.get(`/api/page?url=${encodeURIComponent('https://aikeiba-blog.com/')}`);
+  assert.equal(status, 200, body.toString('utf8').slice(0, 300));
+  assert.match(body.toString('utf8'), /予想/);
+  app.stop();
+});

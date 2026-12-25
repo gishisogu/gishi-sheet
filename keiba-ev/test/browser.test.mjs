@@ -76,7 +76,7 @@ let browser;
 let pc;
 let page;
 let errors;
-let busy; // 返事を待っている通信の数
+let waiting; // 返事を待っている通信
 const text = (selector) => page.locator(selector).first().innerText();
 const until = (selector, pattern) => page.waitForFunction(([s, p]) => new RegExp(p).test(document.querySelector(s)?.textContent ?? ''), [selector, pattern]);
 const show = (view) => page.click(`#tabs [data-view=${view}]`);
@@ -85,18 +85,20 @@ const asked = (id = ID) => site.requests.filter((x) => x.includes(`/api/odds?rac
 async function pass(seconds) {
   for (let i = 0; i < seconds; i++) {
     await page.clock.runFor(1000);
-    for (let n = 0; busy && n < 500; n++) await new Promise((resolve) => { setTimeout(resolve, 3); });
-    busy = 0; // 終わりの知らせが届かないことがあるので、待ちすぎない
+    for (let n = 0; waiting.size && n < 500; n++) await new Promise((resolve) => { setTimeout(resolve, 3); });
   }
 }
 async function open({ viewport = { width: 390, height: 700 } } = {}) {
+  await page?.context().close(); // 前のテストの画面が裏で動き続けないように
+  errors = [];
   const context = await browser.newContext({ viewport, locale: 'ja-JP', timezoneId: 'America/New_York' }); // 端末の時差に影響されないこと
   page = await context.newPage();
   page.setDefaultTimeout(6000);
   page.on('pageerror', (e) => errors.push(String(e)));
-  busy = 0;
-  page.on('request', () => { busy++; });
-  for (const end of ['requestfinished', 'requestfailed']) page.on(end, () => { busy--; });
+  const mine = new Set();
+  waiting = mine;
+  page.on('request', (r) => mine.add(r));
+  for (const end of ['requestfinished', 'requestfailed']) page.on(end, (r) => mine.delete(r));
   page.on('console', (m) => { if (m.type() === 'error' && !/status of (404|502)/.test(m.text())) errors.push(m.text()); });
   await page.clock.install({ time: NOW });
   await page.goto(pc.url);
@@ -108,7 +110,7 @@ async function openRace() {
   await page.click('#race');
   await page.click(`#picker [data-race="${ID}"]`);
   await until('#race', '中山11R');
-  await until('#odds-time', '時点|最終|発売前|取得');
+  await until('#next', '次の更新|自動更新は終了'); // 選んだ直後の取り直しが終わるまで
 }
 
 before(async () => {
@@ -206,7 +208,6 @@ test('予想サイトを読めないときは、理由を出す', options, async
 test('オッズが動くと自動で計算し直し、上がり下がりと新しい買い目を示す', options, async () => {
   await openRace();
   await until('#bets .summary', '条件に合うのは');
-  await pass(1); // 選んだ直後の取り直しが終わるまで
   Object.assign(site, { shift: 0.08, time: '1500' });
   const before = asked();
   await pass(25);

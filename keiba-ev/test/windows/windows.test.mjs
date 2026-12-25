@@ -121,7 +121,8 @@ test('JVGets で落ちるパソコンでは JVRead に替える。どんな形�
   const dates = ['20261224', '20261225', '20261226'];
   const app = await start([32], { '32/crash.txt': 'JVGets', '32/0B30_202612260611.bin': bytes, ...Object.fromEntries(dates.map((d) => [`32/0B15_${d}.bin`, day])) });
   assert.ok((await bytesOf(app, `/api/day?date=${dates[0]}`)).equals(day), '文字に直したもの');
-  assert.match(logOf(app), /^JVGets 2011 110000\s+JVRead \d+ 110000/, '受け取る場所と長さが渡っていること');
+  // JVRead の文字の場所は、型の宣言が [out] だけなので、Windows が空(-1)にしてから渡すことがある
+  assert.match(logOf(app), /^JVGets 2011 110000\s+JVRead -?\d+ 110000/, '受け取る場所と長さが渡っていること');
   writeFileSync(join(app.jv, '32/form.txt'), '1');
   assert.ok((await bytesOf(app, `/api/day?date=${dates[1]}`)).equals(day), '1 バイトを 1 文字');
   writeFileSync(join(app.jv, '32/form.txt'), '2');

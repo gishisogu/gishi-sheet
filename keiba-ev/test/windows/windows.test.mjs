@@ -1,7 +1,7 @@
 // 本物の Windows で、start.bat から JV-Link(偽物)までを通しで確かめる。GitHub Actions が build.cmd の後に動かす。
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -35,13 +35,20 @@ function register(bits) {
   }
 }
 
+/** フォルダーごとコピーする。Windows の fs.cpSync は日本語のフォルダー名を化けさせるので使わない。 */
+function copy(from, to) {
+  mkdirSync(to, { recursive: true });
+  for (const x of readdirSync(from, { withFileTypes: true })) (x.isDirectory() ? copy : copyFileSync)(join(from, x.name), join(to, x.name));
+}
+
 let port = 18800;
 /** 日本語と空白の入ったフォルダーに置いた start.bat を起動する。 */
 async function start(bits, files) {
   register(bits);
   const base = mkdtempSync(join(tmpdir(), 'keiba-'));
   const app = join(base, 'ダウンロード 期待値 (1)');
-  for (const name of ['public', 'windows', 'start.bat']) cpSync(join(APP, name), join(app, name), { recursive: true });
+  for (const name of ['public', 'windows']) copy(join(APP, name), join(app, name));
+  copyFileSync(join(APP, 'start.bat'), join(app, 'start.bat'));
   const jv = join(base, 'jv');
   for (const view of ['32', '64']) mkdirSync(join(jv, view), { recursive: true });
   for (const [name, body] of Object.entries(files)) writeFileSync(join(jv, name), body);

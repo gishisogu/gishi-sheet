@@ -2,7 +2,8 @@
 // データは、パソコンで動いている本体(windows/Server.cs)から受け取る。
 
 import {
-  EV_STEPS, betId, dayAfter, inOrder, isOver, keepLastGood, matchHorses, nextDelay, nextRace, nextToScan, noticesOf, oddsState, startOf, todayJst,
+  EV_STEPS, betId, dayAfter, inOrder, isOver, keepLastGood, matchHorses, nextDelay, nextRace, nextToScan, noticesOf, oddsState, scanDelay, startOf,
+  todayJst,
 } from './lib/board.js';
 import { STERN4, evaluate } from './lib/engine.js';
 import { decodeHtml } from './lib/html.js';
@@ -32,7 +33,9 @@ const state = {
   settings: { ...DEFAULTS, ...stored.settings },
   url: stored.url ?? '',
   posts: [], // 予想サイトの新着記事
-  finding: false,
+  finding: true, // 予想とレースを調べている間
+  guessed: false, // 出馬表を読めないまま、おおよその時刻でレースを選んだか
+  findError: null,
   predictions: stored.predictions ?? {}, // レースごとの予想
   waiting: null, // どのレースのものか決まっていない予想
   predictionVersion: 0,
@@ -40,7 +43,7 @@ const state = {
   race: null,
   scope: 'race', // 買い目を 1 レース分見るか(race)、全レース分見るか(all)
   type: 'all',
-  boards: new Map(), // レースごとの最新のオッズと計算結果
+  boards: new Map(), // レースごとの最新のオッズと計算結果。at は取得した時刻
   snapshot: null,
   previous: null, // 1 つ前のオッズ(上がり下がりの表示用)
   fetchedAt: null,
@@ -126,7 +129,7 @@ async function loadDay(date) {
 }
 
 async function loadOdds(race) {
-  await loadDay(race.date).catch(() => {}); // 出馬表が無くてもオッズは出せる
+  await loadDay(race.date).catch(() => {}); // 出馬表が読めなくてもオッズは出せる
   const card = state.cards[raceId(race)];
   try {
     return parseOdds((await api(`/api/odds?race=${raceId(race)}`)).bytes, race, card);
@@ -156,11 +159,14 @@ function calculate(prediction, snapshot) {
   return out;
 }
 
+const due = new Map(); // 裏で次に調べてよい時刻
+
 /** レースごとの計算結果を覚える。画面で選べるいちばん低い期待値にも届かない馬券は、一覧に出ないので捨てる。 */
 function remember(race, snapshot, at, { matched, result }) {
   state.boards.set(raceId(race), {
     race, snapshot, at, matched, total: result?.total ?? 0, bets: result?.bets.filter((b) => b.ev >= EV_STEPS[0]) ?? [],
   });
+  due.set(raceId(race), at + scanDelay(race, state.cards));
 }
 
 function compute() {
@@ -170,10 +176,11 @@ function compute() {
   if (race && snapshot) remember(race, snapshot, fetchedAt, { matched, result });
 }
 
-/** 予想や設定を変えたとき。オッズの変化ではないので「新」は付けない。 */
-function recompute() {
-  for (const [id, board] of state.boards) {
-    remember(board.race, board.snapshot, board.at, calculate(state.predictions[id], board.snapshot));
+/** 予想や設定が変わったレースを計算し直す。オッズの変化ではないので「新」は付けない。 */
+function recompute(ids = [...state.boards.keys()]) {
+  for (const id of ids) {
+    const board = state.boards.get(id);
+    if (board) remember(board.race, board.snapshot, board.at, calculate(state.predictions[id], board.snapshot));
   }
   compute();
   state.before = null;
@@ -191,6 +198,9 @@ async function refresh() {
   state.loading = true;
   render();
   try {
+    await loadDay(state.race.date).catch(() => {});
+    if (mine !== run) return;
+    if (state.guessed && state.cards[raceId(state.race)]) return pickNext();
     const next = await loadOdds(state.race);
     if (mine !== run) return;
     const before = state.result;
@@ -222,16 +232,15 @@ let scanAt = 0;
 /** 選んでいないレースも、裏で 1 つずつ調べておく(全レースの買い目と点数の表示用)。 */
 async function scan() {
   const others = state.races.filter((r) => !sameRace(r, state.race) && r.date === state.race?.date);
-  const race = nextToScan(others, state.boards, state.cards);
+  const race = nextToScan(others, due, state.cards);
   if (!race) return;
   scanning = true;
   const id = raceId(race);
-  const old = state.boards.get(id);
   try {
-    const snapshot = keepLastGood(old?.snapshot, await loadOdds(race));
+    const snapshot = keepLastGood(state.boards.get(id)?.snapshot, await loadOdds(race));
     if (!sameRace(race, state.race)) remember(race, snapshot, Date.now(), calculate(state.predictions[id], snapshot));
   } catch {
-    if (old) old.at = Date.now();
+    due.set(id, Date.now() + 60_000);
     scanAt = Date.now() + RETRY_SECONDS * 1000;
   }
   scanning = false;
@@ -247,13 +256,20 @@ function tick() {
   else if (!scanning && now >= scanAt && state.snapshot && !state.error) scan();
 }
 
+/** 次に発走するレースを選ぶ。 */
+function pickNext(races = state.races) {
+  const race = nextRace(races, state.cards);
+  setRace(race);
+  state.guessed = !state.cards[raceId(race)];
+}
+
 function setRace(race) {
   run++;
   const known = state.boards.get(raceId(race));
   const recent = known && Date.now() - known.at < 300_000; // 裏で調べてあれば、まずそれを出す
   Object.assign(state, {
     race, scope: 'race', snapshot: recent ? known.snapshot : null, fetchedAt: recent ? known.at : null,
-    previous: null, before: null, nextAt: null, loading: false, error: null,
+    previous: null, before: null, nextAt: null, loading: false, error: null, guessed: false,
   });
   if (state.waiting) {
     state.predictions[raceId(race)] = state.waiting;
@@ -303,10 +319,11 @@ async function adopt(found, { hint = '', onlyNew = false } = {}) {
 
 /** 予想を読み終えたあと、見るレースを決める。いま見ているレースの予想なら、そのまま。 */
 async function settle(kept) {
+  recompute(kept.map(raceId));
   const races = kept.filter((r) => r.date >= todayJst());
-  if (!races.length || (state.race && kept.some((r) => sameRace(r, state.race)))) return recompute();
+  if (!races.length || (state.race && kept.some((r) => sameRace(r, state.race)))) return;
   await loadDay(races[0].date).catch(() => {});
-  return setRace(nextRace(races, state.cards));
+  pickNext(races);
 }
 
 async function readUrl(url, onlyNew) {
@@ -315,7 +332,7 @@ async function readUrl(url, onlyNew) {
 
 /** 予想サイトの新着から、きょう(無ければ次の開催日)の予想をすべて読む。戻り値は、読んだレースの数。 */
 async function findPredictions({ onlyNew = false } = {}) {
-  state.finding = true;
+  Object.assign(state, { finding: true, findError: null });
   render();
   const kept = [];
   let failure = null;
@@ -333,9 +350,10 @@ async function findPredictions({ onlyNew = false } = {}) {
   } catch (error) {
     failure = error;
   }
-  state.finding = false;
   if (kept.length) await settle(kept);
-  else render();
+  else state.findError = failure?.message ?? null;
+  state.finding = false;
+  render();
   if (failure && !kept.length) throw failure;
   return kept.length;
 }
@@ -409,13 +427,13 @@ const actions = {
     if (!state.race) state.waiting = next;
     else if (next) state.predictions[raceId(state.race)] = next;
     else delete state.predictions[raceId(state.race)];
-    recompute();
+    recompute([]);
   },
   clearPrediction() {
     if (state.race) delete state.predictions[raceId(state.race)];
     state.waiting = null;
     state.predictionVersion++;
-    recompute();
+    recompute([]);
   },
 };
 
@@ -474,7 +492,9 @@ async function begin() {
   if (races.length) {
     await loadDay(races[0].date).catch(() => {});
     const last = parseRaceId(stored.race);
-    setRace(last && last.date >= today && !isOver(last, state.cards) ? last : nextRace(races, state.cards));
+    state.finding = false;
+    if (last && last.date >= today && !isOver(last, state.cards)) setRace(last);
+    else pickNext();
   }
   // きょうの予想がそろっていなければ探す(その日はじめて開いたとき、あとから記事が増えたとき)
   const missing = Object.values(state.cards).some(({ race }) => race.date === today && !isOver(race, state.cards) && !state.predictions[raceId(race)]);

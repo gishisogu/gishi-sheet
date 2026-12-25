@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   countBets, dateLabel, dayAfter, direction, isOver, keepLastGood, matchHorses, newlyMatched, nextDelay, nextRace, nextToScan, noticesOf, oddsState,
-  pickBets, startTime, todayJst,
+  pickBets, scanDelay, startTime, todayJst,
 } from '../public/lib/board.js';
 import { formatDuration, formatEv, formatOdds, formatProb } from '../public/lib/format.js';
 import { raceId } from '../public/lib/race.js';
@@ -48,20 +48,22 @@ test('次に発走するレースを選ぶ。中止と発走済みは飛ばす',
   assert.deepEqual(next('17:00'), n11, '全部終わったら最後のレース');
   assert.deepEqual(next('15:07', { ...cards, ...Object.fromEntries([card(h11, '15:30', true)]) }), n11);
   assert.equal(nextRace([], cards), null);
-  assert.deepEqual(nextRace([race(6, 9), race(6, 1), race(6, 1, '20261227')], {}, at('10:30')), race(6, 9), '出馬表が読めなくても、おおよその時刻で選ぶ');
-  assert.equal(isOver(race(6, 1), {}, at('10:30')), true);
+  assert.deepEqual(nextRace([race(6, 9), race(6, 1), race(6, 1, '20261227')], {}, at('11:05')), race(6, 9), '出馬表が読めなくても、おおよその時刻で選ぶ');
+  assert.deepEqual([isOver(race(6, 12), {}, at('16:20')), isOver(race(6, 1), {}, at('11:05'))], [false, true], '発走時刻が分からなければ余裕を見る');
 });
 
-test('裏で調べる順番: 発走が近いレースを優先し、新しいものは調べ直さない', () => {
+test('裏で調べる順番: まだのレースが先、あとは待たせている順。発走が近いほど短い間隔で調べ直す', () => {
   const [near, far, done] = [race(9, 11), race(6, 12), race(6, 9)];
   const cards = Object.fromEntries([card(near, '15:30'), card(far, '16:25'), card(done, '14:35')]);
   const now = at('15:10');
-  const pick = (ages) => nextToScan([done, far, near], new Map(Object.entries(ages).map(([id, seconds]) => [id, { at: now - seconds * 1000 }])), cards, now);
+  const pick = (due) => nextToScan([done, near, far], new Map(Object.entries(due).map(([id, seconds]) => [id, now + seconds * 1000])), cards, now);
   const [a, b] = [raceId(near), raceId(far)];
-  assert.deepEqual(pick({ [a]: 10 }), far, 'まだ一度も調べていないレース');
-  assert.deepEqual(pick({ [a]: 70, [b]: 170 }), near, '発走 30 分前からは 1 分ごと');
-  assert.deepEqual(pick({ [a]: 50, [b]: 190 }), far, 'それまでは 3 分ごと');
-  assert.equal(pick({ [a]: 50, [b]: 170 }), null);
+  assert.deepEqual(pick({}), near, '発走の早い順');
+  assert.deepEqual(pick({ [a]: -500 }), far);
+  assert.deepEqual(pick({ [a]: -10, [b]: -20 }), far);
+  assert.deepEqual(pick({ [a]: -10, [b]: 20 }), near);
+  assert.equal(pick({ [a]: 10, [b]: 20 }), null);
+  assert.deepEqual([near, far].map((r) => scanDelay(r, cards, now)), [60_000, 180_000]);
 });
 
 test('注意: 古いオッズ、発走後、取得の失敗を黙っていない', () => {

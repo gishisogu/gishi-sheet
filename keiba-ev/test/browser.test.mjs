@@ -64,11 +64,12 @@ const site = {
   },
   odds: (id) => {
     if (site.fail) return site.fail;
+    if (site.broken?.includes(id)) return problem(502, '-411', 'JRA-VAN のサーバーが混み合っています。');
     if (site.closed?.includes(id)) return NOT_YET;
     const mine = id === ID;
     return oddsRecords(parseRaceId(id), marketOf(parseRaceId(id), mine ? site.shift : 0).odds, { time: `1226${site.time}`, ...(mine && { kind: site.kind, scratched: site.scratched, only: site.only }) });
   },
-  page: (url) => pages.get(url) ?? problem(502, 'http', 'ページを読めません(HTTP 404)。'),
+  page: (url) => site.down ?? pages.get(url) ?? problem(502, 'http', 'ページを読めません(HTTP 404)。'),
 };
 
 let browser;
@@ -114,7 +115,7 @@ before(async () => {
   [browser, pc] = await Promise.all([engine.launch(), startMockPc(site)]);
 });
 beforeEach(() => {
-  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, requests: [] });
+  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, requests: [] });
   errors = [];
 });
 after(async () => {
@@ -157,7 +158,7 @@ test('ほかのレースも裏で調べ、全レースの買い目を 1 つの�
   assert.deepEqual(await page.locator('[aria-label=レース] .chip').allTextContents(),
     [`全レース${total}`, ...['阪神11R15:30', '中山11R15:45', '中山12R16:10', '阪神12R16:10'].map((label, i) => label + points(wants[i]))]);
   await page.click('text=全レース');
-  assert.equal(await text('#bets .summary'), `これから発走する4レースの全21,496点を計算し、条件に合うのは ${total}点`);
+  assert.equal(await text('#bets .summary'), `これから発走する4レースの全21,496点を計算し、条件に合うのは ${total}点(オッズは 14:59 時点)`);
   await page.selectOption('#bets select >> nth=2', 'ev');
   const best = left.flatMap((r, i) => wants[i].map((b) => [r, b])).sort((a, b) => b[1].ev - a[1].ev)[0];
   const row = page.locator('.bet').first();
@@ -167,6 +168,37 @@ test('ほかのレースも裏で調べ、全レースの買い目を 1 つの�
   await until('#race', `${best[0].track === 6 ? '中山' : '阪神'}${best[0].number}R`);
   assert.match(await text('#bets .summary'), /^全5,374点/);
   assert.ok(site.requests.every((x) => !x.includes(raceId(race(6, 9)))), '発走済みのレースは調べない');
+  assert.deepEqual(errors, []);
+});
+
+test('裏で調べているレースの更新が失敗し続けたら、古いオッズの買い目は一覧から外す', options, async () => {
+  await openRace();
+  await until('#bets .summary', '条件に合うのは');
+  await pass(10);
+  await page.click('text=全レース');
+  assert.match(await text('#bets .summary'), /これから発走する4レース/);
+  site.broken = [raceId(race(6, 12))];
+  await pass(300);
+  assert.match(await text('#bets .summary'), /これから発走する4レース/, '少しの間は、時刻を添えて残す');
+  await pass(350);
+  assert.match(await text('#bets .summary'), /これから発走する3レース/);
+  assert.match(await page.locator('[aria-label=レース] .chip', { hasText: '中山12R' }).innerText(), /…/);
+  site.broken = null;
+  await pass(90);
+  assert.match(await text('#bets .summary'), /これから発走する4レース/);
+  assert.deepEqual(errors, []);
+});
+
+test('予想サイトを読めないときは、理由を出す', options, async () => {
+  site.down = problem(502, 'http', '予想サイトを読めません(HTTP 503)。');
+  await open();
+  await until('#bets .empty', '予想が見つかりませんでした予想サイトを読めません\\(HTTP 503\\)。予想ページの URL を入れるか');
+  site.down = null;
+  await page.click('text=予想を読み込む');
+  await page.click('text=新着を調べ直す');
+  await until('#prediction', '新着の予想を8レース分、読み直しました');
+  await until('#odds-time', '時点');
+  assert.equal(await text('#race'), '阪神11R');
   assert.deepEqual(errors, []);
 });
 

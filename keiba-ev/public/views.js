@@ -1,7 +1,7 @@
 // 画面の描画。計算や通信はせず、state を受け取って表示し、操作は actions に渡す。
 
 import {
-  EV_STEPS, PROB_STEPS, SORTS, betId, countBets, dateLabel, direction, inOrder, isOver, newlyMatched, nextRace, oddsClock, oddsState, pickBets, startOf, todayJst,
+  EV_STEPS, PROB_STEPS, SORTS, betId, countBets, dateLabel, direction, inOrder, isFresh, isOver, newlyMatched, nextRace, oddsClock, oddsState, pickBets, startOf, todayJst,
 } from './lib/board.js';
 import { TYPES, TYPE_KEYS } from './lib/engine.js';
 import { comma, formatDuration, formatEv, formatOdds, formatOnce, formatProb, formatRange } from './lib/format.js';
@@ -158,7 +158,7 @@ export function betsView(root, actions, state) {
     const all = button(['全レース', h('b', null, count(...boards))], () => { shown = PAGE; actions.showAll(); }, 'chip');
     press(all, scope === 'all');
     races.replaceChildren(all, ...list.map((r) => {
-      const board = current.boards.get(raceId(r));
+      const board = boards.find((x) => sameRace(x.race, r)) ?? (sameRace(r, race) ? current.boards.get(raceId(r)) : null);
       const chip = button([raceLabel(r), h('small', null, cards[raceId(r)]?.info?.start ?? ''), h('b', null, board ? count(board) : '…')], () => actions.chooseRace(r), 'chip');
       press(chip, scope === 'race' && sameRace(r, race));
       return chip;
@@ -193,7 +193,7 @@ export function betsView(root, actions, state) {
   function draw() {
     const { result, settings: s, scope, cards } = current;
     const all = scope === 'all';
-    const upcoming = current.races.filter((r) => r.date === current.race?.date && !isOver(r, cards)).map((r) => current.boards.get(raceId(r))).filter(Boolean);
+    const upcoming = current.races.filter((r) => r.date === current.race?.date && !isOver(r, cards)).map((r) => current.boards.get(raceId(r))).filter((x) => x && isFresh(x));
     drawRaces(upcoming);
     const here = current.race && current.boards.get(raceId(current.race));
     const sources = all ? upcoming : result && here ? [here] : [];
@@ -217,8 +217,9 @@ export function betsView(root, actions, state) {
     const frames = new Map(sources.map((x) => [x, framesOf(x)]));
     const off = all ? [] : current.snapshot.offSale;
     const points = sources.reduce((n, x) => n + x.total, 0);
+    const clocks = all ? sources.map((x) => oddsClock({ snapshot: x.snapshot, fetchedAt: x.at }, 'win')).sort() : [];
     summary.replaceChildren(`${all ? `これから発走する${sources.length}レースの` : ''}全${comma(points)}点を計算し、条件に合うのは `, h('b', null, `${comma(picked.total)}点`),
-      off.length ? `(発売なし: ${typeNames(off)})` : '');
+      off.length ? `(発売なし: ${typeNames(off)})` : '', all ? `(オッズは ${[...new Set([clocks[0], clocks.at(-1)])].join('〜')} 時点)` : '');
     const focused = document.activeElement?.dataset?.bet;
     body.replaceChildren(...picked.rows.slice(0, shown).flatMap(({ bet, source }) => {
       const id = `${raceId(source.race)}:${betId(bet)}`;
@@ -251,11 +252,11 @@ export function betsView(root, actions, state) {
 function emptyMessage(state, actions) {
   const say = (title, text, ...buttons) => [h('h2', null, title), text && h('p', null, text), ...buttons].filter(Boolean);
   const read = button('予想を読み込む', () => actions.show('prediction'), 'button main');
-  if (state.finding) return say('きょうの予想を読み込んでいます', '予想サイトの新着から、すべてのレースの予想を集めています。');
+  if (state.finding) return say('予想とレースを調べています', '少しお待ちください。');
   if (!state.prediction) {
     return state.race
       ? say(`${raceLabel(state.race)}の予想がまだありません`, '予想を読み込むと、全券種・全組み合わせの期待値を計算します。', read)
-      : say('予想が見つかりませんでした', '予想ページの URL を入れるか、表を貼り付けてください。', read);
+      : say('予想が見つかりませんでした', `${state.findError ?? ''}予想ページの URL を入れるか、表を貼り付けてください。`, read);
   }
   if (!state.race) return say('どのレースの予想か分かりませんでした', 'レースを選ぶと計算を始めます。', button('レースを選ぶ', actions.openPicker, 'button main'));
   if (state.matched?.blocked) return say('予想とレースが合っていません', '予想を読み直すか、正しいレースを選んでください。', read, ' ', button('レースを選ぶ', actions.openPicker));
@@ -532,7 +533,7 @@ export function pickerView(actions) {
     const right = (id) => {
       if (cards[id]?.cancelled) return '中止';
       if (!predictions[id]) return '予想なし';
-      return boards.has(id) ? h('b', null, `${comma(countBets(boards.get(id).bets, settings))}点`) : '予想あり';
+      return boards.has(id) && isFresh(boards.get(id)) ? h('b', null, `${comma(countBets(boards.get(id).bets, settings))}点`) : '予想あり';
     };
     list.replaceChildren(...[note].filter(Boolean), ...[...groups].map(([title, items]) => h('div', { className: 'meeting' }, h('h3', null, title),
       items.map((race) => {

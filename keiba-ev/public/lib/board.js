@@ -57,11 +57,16 @@ export function startTime(race, clock) {
   return Date.UTC(+race.date.slice(0, 4), +race.date.slice(4, 6) - 1, +race.date.slice(6), h - 9, m);
 }
 
-/** 出馬表にある発走時刻。まだ分からなければ、おおよその時刻(1R が 10 時、以後 30 分ごと)で代える。 */
+/** 出馬表にある発走時刻。分からないときの並べ方には、おおよその時刻(1R が 10 時、以後 30 分ごと)を使う。 */
 export const startOf = (race, cards) => startTime(race, cards[raceId(race)]?.info?.start);
 const begins = (race, cards) => startOf(race, cards) ?? startTime(race, '10:00') + (race.number - 1) * 30 * 60_000;
 export const inOrder = (races, cards) => [...races].sort((a, b) => begins(a, cards) - begins(b, cards) || a.track - b.track);
-export const isOver = (race, cards, now = Date.now()) => begins(race, cards) + 60_000 < now || Boolean(cards[raceId(race)]?.cancelled);
+
+/** 発走したか、中止になったか。発走時刻が分からないレースは、早まって「発走した」と言わないよう 1 時間の余裕を見る。 */
+export function isOver(race, cards, now = Date.now()) {
+  const margin = startOf(race, cards) ? 60_000 : 3600_000;
+  return begins(race, cards) + margin < now || Boolean(cards[raceId(race)]?.cancelled);
+}
 
 /** 次に発走するレース。すべて終わっていれば最後のレース。 */
 export function nextRace(races, cards, now = Date.now()) {
@@ -69,18 +74,16 @@ export function nextRace(races, cards, now = Date.now()) {
   return list.find((r) => !isOver(r, cards, now)) ?? list.at(-1) ?? null;
 }
 
-/** 裏で調べ直すレース。発走 30 分前からは 1 分、それまでは 3 分より古くなったもののうち、最も待たせているもの。 */
-export function nextToScan(races, boards, cards, now = Date.now()) {
-  let pick = null;
-  let longest = 1;
-  for (const race of races) {
-    if (isOver(race, cards, now)) continue;
-    const limit = begins(race, cards) - now < 30 * 60_000 ? 60_000 : 180_000;
-    const wait = (now - (boards.get(raceId(race))?.at ?? 0)) / limit;
-    if (wait > longest) [pick, longest] = [race, wait];
-  }
-  return pick;
+/** 裏で次に調べるレース。due はレースごとの「次に調べてよい時刻」で、待たせている順に選ぶ。まだ調べていないレースが先。 */
+export function nextToScan(races, due, cards, now = Date.now()) {
+  const at = (r) => due.get(raceId(r)) ?? 0;
+  return races.filter((r) => at(r) <= now && !isOver(r, cards, now)).sort((a, b) => at(a) - at(b))[0] ?? null;
 }
+/** 裏で調べ直す間隔。発走 30 分前からは 1 分、それまでは 3 分。 */
+export const scanDelay = (race, cards, now = Date.now()) => (begins(race, cards) - now < 30 * 60_000 ? 60_000 : 180_000);
+
+/** 裏で調べたオッズのうち、まとめて見せてよい新しさのもの。更新に失敗し続けたレースや、画面を閉じていた間のものは外す。 */
+export const isFresh = (board, now = Date.now()) => now - board.at < 10 * 60_000;
 
 const FIELD_KEYS = ['win', 'top2', 'top3'];
 const isBlank = (p) => !p || FIELD_KEYS.every((f) => p[f] == null);

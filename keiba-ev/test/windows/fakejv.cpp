@@ -1,5 +1,6 @@
 // テスト用の偽 JV-Link。FAKE_JV フォルダの 32 または 64 の下にある「要求キー.bin」を返す。
 //   code.txt があれば、その数字を JVRTOpen の戻り値にする(利用キー未設定 -303 など)。
+//   form.txt があれば、文字に直さずに返す。1 なら 1 バイトを 1 文字に、2 なら 2 バイトを 1 文字に詰める。
 //   一度返したデータは cache に残し、JVFiledelete で消されるまで同じものを返す(古いオッズの使い回しを再現)。
 #include <windows.h>
 #include <fstream>
@@ -94,9 +95,16 @@ public:
         if (!open) { *result = -203; return S_OK; }
         if (at >= records.size()) { *result = at++ == records.size() ? -1 : 0; return S_OK; }
         const std::string& r = records[at++];
-        int n = MultiByteToWideChar(932, 0, r.data(), (int)r.size(), NULL, 0);
-        *buff = SysAllocStringLen(NULL, n);
-        MultiByteToWideChar(932, 0, r.data(), (int)r.size(), *buff, n);
+        std::string form = readAll(folder() + L"form.txt");
+        std::string dirty = r + std::string(2, '\0') + "0123456789"; // 後ろにごみが付いていても読めること
+        if (form == "2") *buff = SysAllocStringByteLen(dirty.data(), (UINT)dirty.size());
+        else
+        {
+            UINT page = form == "1" ? 28591 : 932;
+            int n = MultiByteToWideChar(page, 0, r.data(), (int)r.size(), NULL, 0);
+            *buff = SysAllocStringLen(NULL, n);
+            MultiByteToWideChar(page, 0, r.data(), (int)r.size(), *buff, n);
+        }
         *size = *result = (long)r.size();
         return S_OK;
     }

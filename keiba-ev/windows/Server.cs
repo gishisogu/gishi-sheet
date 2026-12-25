@@ -127,7 +127,6 @@ namespace KeibaEv
             }
             var data = new MemoryStream();
             var files = new HashSet<string>();
-            Encoding sjis = Encoding.GetEncoding(932);
             int read;
             int waits = 0;
             while (true)
@@ -144,8 +143,10 @@ namespace KeibaEv
                     continue;
                 }
                 if (read < 0) break;
-                byte[] record = sjis.GetBytes(text.TrimEnd('\0', '\r', '\n'));
-                data.Write(record, 0, record.Length);
+                byte[] record = ToBytes(text);
+                int length = 0; // 1 件は改行で終わる。その後ろに前の残りがあっても使わない
+                while (length < record.Length && record[length] != 0 && record[length] != 10 && record[length] != 13) length++;
+                data.Write(record, 0, length);
                 data.WriteByte(13);
                 data.WriteByte(10);
             }
@@ -154,6 +155,17 @@ namespace KeibaEv
             foreach (string file in files) Call("JVFiledelete", file);
             if (read < 0) return "ERR JVRead " + read;
             return "OK " + Convert.ToBase64String(data.ToArray());
+        }
+
+        /// <summary>
+        /// JVRead の文字列を、元の Shift_JIS のバイト列に戻す。ふつうは文字に直されて届くが、
+        /// 直されないまま、1 バイトを 1 文字、または 2 バイトを 1 文字に詰めて届いても読めるようにする。
+        /// </summary>
+        public static byte[] ToBytes(string text)
+        {
+            if (text.Length > 0 && text[0] > 0x7f) return Encoding.Unicode.GetBytes(text); // レコードは必ず半角の英字で始まる
+            bool raw = text.All(c => c <= 0xff) && text.Any(c => c > 0x7f);
+            return Encoding.GetEncoding(raw ? 28591 : 932).GetBytes(text);
         }
 
         private static int Call(string name, params object[] args)

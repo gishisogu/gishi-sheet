@@ -108,6 +108,17 @@ test('32bit に利用キーが無くても、64bit の JV-Link が使えれば�
   app.stop();
 });
 
+test('JV-Link が文字に直さずに返しても、馬名が化けない', options, async () => {
+  const day = dayRecords(RACE, { name: 'ホープフルＳ', grade: 'A', names: NAMES });
+  const bytes = oddsRecords(RACE, market.odds);
+  const app = await start([32], { '32/form.txt': '1', '32/0B15_20261226.bin': day, '32/0B15_20261227.bin': day, '32/0B30_202612260611.bin': bytes });
+  assert.ok((await app.get('/api/day?date=20261226')).body.equals(day), '1 バイトを 1 文字');
+  writeFileSync(join(app.jv, '32/form.txt'), '2');
+  assert.ok((await app.get('/api/day?date=20261227')).body.equals(day), '2 バイトを 1 文字');
+  assert.ok((await app.get('/api/odds?race=202612260611')).body.equals(bytes), '2 バイトを 1 文字(オッズ)');
+  app.stop();
+});
+
 test('JV-Link が使えない理由を日本語で伝える', options, async () => {
   const none = await start([], {});
   const missing = errorOf(await none.get('/api/odds?race=202612260611'));

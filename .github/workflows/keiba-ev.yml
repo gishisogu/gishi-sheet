@@ -22,7 +22,6 @@ jobs:
         run: node --test test/windows/windows.test.mjs
         env:
           FAKE_JV_BUILD: ${{ runner.temp }}\fakejv
-          LIVE_SITE: 1
   webkit:
     runs-on: ubuntu-latest
     timeout-minutes: 15

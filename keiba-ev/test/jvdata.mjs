@@ -1,0 +1,81 @@
+// テスト用に、JV-Data と同じ並びのレコードを作る。中身は仮想市場のオッズで、JRA-VAN のデータは含まない。
+import { frameOf } from '../public/lib/engine.js';
+import { LENGTH, PLACES } from '../public/lib/jv.js';
+
+// Shift_JIS の符号化表を、復号器を逆引きして作る
+const encodeTable = new Map();
+{
+  const dec = new TextDecoder('shift_jis');
+  for (let hi = 0x81; hi <= 0xfc; hi++) {
+    if (hi >= 0xa0 && hi <= 0xdf) continue;
+    for (let lo = 0x40; lo <= 0xfc; lo++) {
+      const ch = dec.decode(new Uint8Array([hi, lo]));
+      if (ch.length === 1 && ch !== '\ufffd' && !encodeTable.has(ch)) encodeTable.set(ch, [hi, lo]);
+    }
+  }
+}
+export const toSjis = (s) => Buffer.from([...s].flatMap((ch) => (ch.charCodeAt(0) < 0x80 ? [ch.charCodeAt(0)] : encodeTable.get(ch) ?? [0x3f])));
+
+const pad = (n, width = 2) => String(n).padStart(width, '0');
+
+function blank(type, race, kind) {
+  const record = Buffer.alloc(LENGTH[type], 0x20);
+  record.write('\r\n', LENGTH[type] - 2);
+  const put = (at, value, size = null) => {
+    const bytes = toSjis(String(value));
+    if (size != null && bytes.length > size) throw new Error(`${type} ${at}: ${value}`);
+    bytes.copy(record, at - 1);
+  };
+  put(1, `${type}${kind}${race.date}${race.date}${pad(race.track)}${pad(race.meeting ?? 5)}${pad(race.day ?? 7)}${pad(race.number)}`);
+  return { record, put };
+}
+
+/** 出馬表(RA と SE)。 */
+export function dayRecords(race, { name = 'テスト記念', grade = ' ', start = '1545', distance = 2000, track = 17, age = 11, cls = 703, names, scratched = [], kind = '2', count = names.length } = {}) {
+  const ra = blank('RA', race, kind);
+  ra.put(33, name, 60);
+  ra.put(573, name, 20);
+  ra.put(615, grade);
+  ra.put(617, pad(age));
+  ra.put(635, pad(cls, 3));
+  ra.put(698, pad(distance, 4));
+  ra.put(706, pad(track));
+  ra.put(874, start);
+  const horses = names.map((horse, i) => {
+    const se = blank('SE', race, kind);
+    se.put(28, frameOf(i + 1, count));
+    se.put(29, pad(i + 1));
+    se.put(41, horse, 36);
+    se.put(332, scratched.includes(i + 1) ? 1 : 0);
+    return se.record;
+  });
+  return Buffer.concat([ra.record, ...horses]);
+}
+
+/** オッズ(O1〜O6)。time は発表月日時分(12260318 など)。 */
+export function oddsRecords(race, odds, { time = `${race.date.slice(4)}0318`, kind = '1', scratched = [], gone = '*', closed = [], only = null } = {}) {
+  const n = Object.keys(odds.win).length;
+  const list = new Map();
+  for (const [type, [recordType, flagAt, tableAt, count, keyDigits, oddsDigits, size]] of Object.entries(PLACES)) {
+    if (!list.has(recordType)) {
+      const made = blank(recordType, race, kind);
+      made.put(28, `${time}${pad(n)}${pad(n - scratched.length)}`);
+      list.set(recordType, made);
+    }
+    const { put } = list.get(recordType);
+    put(flagAt, closed.includes(type) || !Object.keys(odds[type]).length ? 0 : 7);
+    const digits = (x) => pad(Math.min(Math.round(x * 10), 10 ** oddsDigits - 1), oddsDigits);
+    const keys = Object.keys(odds[type]).map((key) => key.split('-').map(Number))
+      .sort((a, b) => a.reduce((d, x, i) => d || x - b[i], 0));
+    if (keys.length > count) throw new Error(`${type}: ${keys.length}件`);
+    keys.forEach((nums, i) => {
+      const at = tableAt + i * size;
+      put(at, nums.map((x) => pad(x, keyDigits === 2 && nums.length === 2 ? 1 : 2)).join(''), keyDigits);
+      const value = odds[type][nums.join('-')];
+      const out = type !== 'bracket' && nums.some((x) => scratched.includes(x));
+      const cells = [value].flat().map((x) => (out ? gone.repeat(oddsDigits) : digits(x))).join('');
+      put(at + keyDigits, cells);
+    });
+  }
+  return Buffer.concat([...list].filter(([type]) => !only || only.includes(type)).map(([, { record }]) => record));
+}

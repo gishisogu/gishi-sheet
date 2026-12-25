@@ -1,0 +1,24 @@
+# 期待値ボードを本物の Windows で確かめる
+name: keiba-ev
+on:
+  push:
+    paths: ['keiba-ev/**', '.github/workflows/keiba-ev.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: keiba-ev
+    steps:
+      - uses: actions/checkout@v4
+      - name: 偽の JV-Link を作る
+        run: cmd /c test\windows\build.cmd "%RUNNER_TEMP%\fakejv"
+        shell: cmd
+      - name: start.bat から通しで確かめる
+        run: node --test test/windows/windows.test.mjs
+        env:
+          FAKE_JV_BUILD: ${{ runner.temp }}\fakejv

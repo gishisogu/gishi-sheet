@@ -1,0 +1,796 @@
+// 期待値ボードのパソコン側。画面のファイルを配り、JRA-VAN(JV-Link)と予想ページからデータを取ってくる。
+// Windows に最初から入っている PowerShell 5.1 と .NET Framework だけで動くよう、C# 5 の範囲で書く。
+// データの中身は読まずにそのまま渡す。解析と計算はすべて画面側(public/)で行う。
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+namespace KeibaEv
+{
+    /// <summary>利用者に理由を伝える失敗。</summary>
+    public sealed class Problem : Exception
+    {
+        public readonly int Status;
+        public readonly string Code;
+        public bool Setup;       // JV-Link の設定画面で直せる
+        public bool TryOther;    // もう一方(32bit / 64bit)の JV-Link なら使えるかもしれない
+        public bool Temporary;   // 少し待てば直るかもしれない
+
+        public Problem(int status, string code, string message) : base(message)
+        {
+            Status = status;
+            Code = code;
+        }
+
+        public string ToJson()
+        {
+            return "{\"error\":" + Text.Json(Message) + ",\"code\":" + Text.Json(Code) + ",\"setup\":" + (Setup ? "true" : "false") + "}";
+        }
+    }
+
+    public static class Text
+    {
+        public static string Json(string s)
+        {
+            var o = new StringBuilder("\"");
+            foreach (char c in s ?? "")
+            {
+                if (c == '"' || c == '\\') o.Append('\\').Append(c);
+                else if (c < ' ' || c == '<' || c == '\u2028' || c == '\u2029') o.Append("\\u").Append(((int)c).ToString("x4"));
+                else o.Append(c);
+            }
+            return o.Append('"').ToString();
+        }
+    }
+
+    /// <summary>
+    /// JV-Link を呼ぶ側。別のプロセスで動かし、標準入出力で 1 行ずつやりとりする。
+    /// JV-Link には 32bit 版と 64bit 版があり、返事が来なくなることもあるので、本体とは分けてある。
+    /// </summary>
+    public static class JvWorker
+    {
+        private const int NotRegistered = unchecked((int)0x80040154);
+        private static Type type;
+        private static object link;
+
+        public static void Run()
+        {
+            string line;
+            while ((line = Console.In.ReadLine()) != null)
+            {
+                string answer;
+                try
+                {
+                    answer = Handle(line.Split(' '));
+                }
+                catch (Exception e)
+                {
+                    Exception real = e.InnerException ?? e;
+                    link = null;
+                    answer = "EXC " + Convert.ToBase64String(Encoding.UTF8.GetBytes(real.GetType().Name + ": " + real.Message));
+                }
+                Console.Out.WriteLine(answer);
+                Console.Out.Flush();
+            }
+        }
+
+        private static string Handle(string[] request)
+        {
+            if (link == null)
+            {
+                type = Type.GetTypeFromProgID("JVDTLab.JVLink");
+                if (type == null) return "ERR Create 0";
+                try
+                {
+                    link = Activator.CreateInstance(type);
+                }
+                catch (COMException e)
+                {
+                    if (e.ErrorCode != NotRegistered) throw;
+                    return "ERR Create 0";
+                }
+                int started = Call("JVInit", "UNKNOWN");
+                if (started != 0 && request[0] != "SETUP")
+                {
+                    link = null;
+                    return "ERR JVInit " + started;
+                }
+            }
+            if (request[0] == "SETUP") return "ERR JVSetUIProperties " + Call("JVSetUIProperties");
+            return Fetch(request[0], request[1]);
+        }
+
+        private static string Fetch(string spec, string key)
+        {
+            int opened = Call("JVRTOpen", spec, key);
+            if (opened == -202)
+            {
+                Call("JVClose");
+                opened = Call("JVRTOpen", spec, key);
+            }
+            if (opened != 0)
+            {
+                Call("JVClose");
+                return "ERR JVRTOpen " + opened;
+            }
+            var data = new MemoryStream();
+            var files = new HashSet<string>();
+            Encoding sjis = Encoding.GetEncoding(932);
+            int read;
+            int waits = 0;
+            while (true)
+            {
+                string text;
+                string file;
+                read = Read(out text, out file);
+                if (file.Length > 0) files.Add(file);
+                if (read == 0) break;              // すべて読み終えた
+                if (read == -1) continue;          // 次のファイルへ
+                if (read == -3 && waits++ < 100)   // ダウンロード中
+                {
+                    Thread.Sleep(200);
+                    continue;
+                }
+                if (read < 0) break;
+                byte[] record = sjis.GetBytes(text.TrimEnd('\0', '\r', '\n'));
+                data.Write(record, 0, record.Length);
+                data.WriteByte(13);
+                data.WriteByte(10);
+            }
+            Call("JVClose");
+            // 手元に残った速報ファイルを消し、次も必ずサーバーから最新を取らせる
+            foreach (string file in files) Call("JVFiledelete", file);
+            if (read < 0) return "ERR JVRead " + read;
+            return "OK " + Convert.ToBase64String(data.ToArray());
+        }
+
+        private static int Call(string name, params object[] args)
+        {
+            return Convert.ToInt32(type.InvokeMember(name, BindingFlags.InvokeMethod, null, link, args, CultureInfo.InvariantCulture));
+        }
+
+        private static int Read(out string text, out string file)
+        {
+            object[] args = { "", 110000, "" };
+            var byRef = new ParameterModifier(3);
+            byRef[0] = byRef[1] = byRef[2] = true;
+            object n = type.InvokeMember("JVRead", BindingFlags.InvokeMethod, null, link, args, new[] { byRef }, CultureInfo.InvariantCulture, null);
+            text = args[0] as string ?? "";
+            file = args[2] as string ?? "";
+            return Convert.ToInt32(n);
+        }
+    }
+
+    /// <summary>JvWorker を起動し、順番に 1 件ずつ頼む。</summary>
+    public sealed class JvLink
+    {
+        private const int AnswerSeconds = 40;
+
+        private sealed class Kept
+        {
+            public byte[] Body;
+            public Problem Problem;
+            public DateTime Until;
+        }
+
+        private readonly string[] shells;
+        private readonly string script;
+        private readonly object turn = new object();
+        private readonly Dictionary<string, Kept> kept = new Dictionary<string, Kept>();
+        private readonly Worker[] workers;
+        private int current;
+
+        public JvLink(string[] shells, string script)
+        {
+            this.shells = shells;
+            this.script = script;
+            workers = new Worker[shells.Length];
+        }
+
+        /// <summary>速報データを取る。同じ内容は seconds 秒のあいだ取り直さない。</summary>
+        public byte[] Get(string spec, string key, int seconds)
+        {
+            lock (turn)
+            {
+                DateTime now = DateTime.UtcNow;
+                foreach (string old in kept.Where(x => x.Value.Until <= now).Select(x => x.Key).ToList()) kept.Remove(old);
+                Kept entry;
+                string id = spec + " " + key;
+                if (!kept.TryGetValue(id, out entry))
+                {
+                    entry = new Kept();
+                    try
+                    {
+                        entry.Body = Load(id);
+                    }
+                    catch (Problem problem)
+                    {
+                        entry.Problem = problem;
+                        seconds = 5;
+                    }
+                    entry.Until = DateTime.UtcNow.AddSeconds(seconds);
+                    kept[id] = entry;
+                }
+                if (entry.Problem != null) throw entry.Problem;
+                return entry.Body;
+            }
+        }
+
+        /// <summary>JV-Link の設定画面を開く。閉じられるまで待たない。</summary>
+        public void OpenSetup()
+        {
+            int first = current;
+            var thread = new Thread(() =>
+            {
+                for (int i = 0; i < shells.Length; i++)
+                {
+                    var worker = new Worker(shells[(first + i) % shells.Length], script);
+                    string answer = worker.Ask("SETUP", 1800);
+                    worker.Stop();
+                    if (answer == null || !answer.StartsWith("ERR Create ")) break;
+                }
+                lock (turn) kept.Clear(); // 直した設定ですぐ試せるように
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        private byte[] Load(string request)
+        {
+            Problem reason = null;
+            int first = current;
+            for (int i = 0; i < shells.Length; i++)
+            {
+                int index = (first + i) % shells.Length;
+                try
+                {
+                    byte[] body = AskWithRetry(index, request);
+                    current = index;
+                    return body;
+                }
+                catch (Problem problem)
+                {
+                    if (!problem.TryOther)
+                    {
+                        current = index;
+                        throw;
+                    }
+                    // 「入っていない」より「利用キーが無い」のほうが役に立つ理由
+                    if (reason != null && (reason.Code != "missing" || problem.Code == "missing")) continue;
+                    reason = problem;
+                    current = index;
+                }
+            }
+            throw reason;
+        }
+
+        private byte[] AskWithRetry(int index, string request)
+        {
+            Stopwatch clock = Stopwatch.StartNew();
+            for (int attempt = 0; ; attempt++)
+            {
+                if (workers[index] == null) workers[index] = new Worker(shells[index], script);
+                string answer = workers[index].Ask(request, AnswerSeconds);
+                if (answer != null && answer.StartsWith("OK ")) return Convert.FromBase64String(answer.Substring(3));
+                Problem problem = answer == null ? NoAnswer(workers[index]) : Explain(answer);
+                bool broken = answer == null || answer.StartsWith("EXC ");
+                if (broken || problem.TryOther || attempt == 1)
+                {
+                    workers[index].Stop();
+                    workers[index] = null;
+                }
+                if (!problem.Temporary || attempt == 2 || clock.Elapsed.TotalSeconds > 20) throw problem;
+                Thread.Sleep(1000 * (attempt + 1));
+            }
+        }
+
+        private static Problem NoAnswer(Worker worker)
+        {
+            string last = worker.LastError;
+            return worker.Exited
+                ? new Problem(502, "stopped", "JV-Link を呼び出すプログラムが止まりました。" + (last.Length > 0 ? "(" + last + ")" : ""))
+                : new Problem(504, "timeout", "JV-Link から返事がありません。パソコンに JRA-VAN の画面(お知らせや設定)が開いていないか確かめてください。");
+        }
+
+        private static Problem Missing()
+        {
+            return new Problem(503, "missing", "このパソコンに JV-Link が入っていません。オッズの取得には JRA-VAN Data Lab.(データラボ)の会員登録と JV-Link が必要です。") { TryOther = true };
+        }
+
+        private static Problem Explain(string answer)
+        {
+            string[] parts = answer.Split(' ');
+            if (parts[0] == "EXC")
+            {
+                return new Problem(502, "exception", "JV-Link を呼び出せませんでした。(" + Encoding.UTF8.GetString(Convert.FromBase64String(parts[1])) + ")") { TryOther = true };
+            }
+            if (parts[1] == "Create") return Missing();
+            int code = int.Parse(parts[2], CultureInfo.InvariantCulture);
+            string where = "(" + parts[1] + " " + code + ")";
+            switch (code)
+            {
+                case -1:
+                    return new Problem(404, "-1", "JRA-VAN にまだデータがありません。");
+                case -211:
+                    return new Problem(502, "-211", "JV-Link の設定が壊れています。JV-Link を入れ直してください。" + where) { TryOther = true };
+                case -301:
+                    return new Problem(502, "-301", "JRA-VAN の利用キーが認証されません。キーが正しいか、ほかのパソコンで使っていないか確かめてください。" + where) { Setup = true, TryOther = true };
+                case -302:
+                    return new Problem(502, "-302", "JRA-VAN の利用キーの有効期限が切れています。" + where) { Setup = true, TryOther = true };
+                case -303:
+                    return new Problem(502, "-303", "JV-Link に JRA-VAN の利用キーが設定されていません。" + where) { Setup = true, TryOther = true };
+                case -305:
+                    return new Problem(502, "-305", "JRA-VAN の利用規約にまだ同意していません。" + where) { Setup = true, TryOther = true };
+                case -504:
+                    return new Problem(502, "-504", "JRA-VAN がメンテナンス中です。" + where);
+                case -411:
+                case -412:
+                case -413:
+                case -421:
+                case -431:
+                case -502:
+                case -503:
+                case -402:
+                case -403:
+                    return new Problem(502, parts[2], "JRA-VAN との通信に失敗しました。続くときは、セキュリティソフトが PowerShell の通信を止めていないか確かめてください。" + where) { Temporary = true };
+                default:
+                    return new Problem(502, parts[2], "JV-Link がエラーを返しました。" + where);
+            }
+        }
+
+        /// <summary>JvWorker のプロセス 1 つ。</summary>
+        private sealed class Worker
+        {
+            private readonly Process process;
+            private readonly Queue<string> errors = new Queue<string>();
+
+            public Worker(string shell, string script)
+            {
+                process = new Process();
+                process.StartInfo = new ProcessStartInfo(shell, "-NoProfile -ExecutionPolicy Bypass -STA -File \"" + script + "\" -JvLink")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                process.ErrorDataReceived += (sender, e) =>
+                {
+                    if (string.IsNullOrWhiteSpace(e.Data)) return;
+                    lock (errors)
+                    {
+                        errors.Enqueue(e.Data.Trim());
+                        if (errors.Count > 4) errors.Dequeue();
+                    }
+                };
+                process.Start();
+                process.BeginErrorReadLine();
+            }
+
+            public bool Exited
+            {
+                get { return process.WaitForExit(500); }
+            }
+
+            public string LastError
+            {
+                get { lock (errors) return string.Join(" ", errors); }
+            }
+
+            /// <summary>1 行頼んで 1 行受け取る。返事が無ければ null。</summary>
+            public string Ask(string request, int seconds)
+            {
+                DateTime limit = DateTime.UtcNow.AddSeconds(seconds);
+                try
+                {
+                    process.StandardInput.WriteLine(request);
+                    process.StandardInput.Flush();
+                    while (true)
+                    {
+                        var line = process.StandardOutput.ReadLineAsync();
+                        double left = (limit - DateTime.UtcNow).TotalMilliseconds;
+                        if (!line.Wait((int)Math.Max(1, left)) || line.Result == null) return null;
+                        if (Regex.IsMatch(line.Result, "^(OK|ERR|EXC) ")) return line.Result;
+                    }
+                }
+                catch (IOException)
+                {
+                    return null; // もう終わっている
+                }
+                catch (AggregateException)
+                {
+                    return null;
+                }
+            }
+
+            public void Stop()
+            {
+                try
+                {
+                    if (!process.HasExited) process.Kill();
+                }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+                process.Dispose();
+            }
+        }
+    }
+
+    /// <summary>予想ページを取ってくる。決まったサイトの https だけ。</summary>
+    public static class PredictionPage
+    {
+        private const string Site = "aikeiba-blog.com";
+        private const int MaxBytes = 8 * 1024 * 1024;
+
+        public static byte[] Load(string address, out string charset)
+        {
+            Uri url;
+            if (!Uri.TryCreate(address, UriKind.Absolute, out url)) throw new Problem(400, "url", "URL の形が正しくありません。");
+            for (int hop = 0; hop < 4; hop++)
+            {
+                if (url.Scheme != "https" || !url.IsDefaultPort || !(url.Host == Site || url.Host.EndsWith("." + Site, StringComparison.Ordinal)))
+                {
+                    throw new Problem(403, "site", "URL から読めるのは " + Site + " のページだけです。ほかのサイトは、ページの表をコピーして貼り付けてください。");
+                }
+                var request = (HttpWebRequest)WebRequest.Create(url);
+                request.UserAgent = "keiba-ev/1.0 (personal use)";
+                request.AllowAutoRedirect = false;
+                request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                request.Timeout = request.ReadWriteTimeout = 20000;
+                try
+                {
+                    using (var response = (HttpWebResponse)request.GetResponse())
+                    {
+                        string next = response.Headers["Location"];
+                        if ((int)response.StatusCode >= 300 && next != null)
+                        {
+                            url = new Uri(url, next);
+                            continue;
+                        }
+                        Match m = Regex.Match(response.ContentType ?? "", "charset=[\"']?([\\w-]+)", RegexOptions.IgnoreCase);
+                        charset = m.Groups[1].Value;
+                        return ReadAll(response.GetResponseStream());
+                    }
+                }
+                catch (WebException e)
+                {
+                    var response = e.Response as HttpWebResponse;
+                    if (response != null)
+                    {
+                        using (response) throw new Problem(502, "page", "予想ページを開けません。(HTTP " + (int)response.StatusCode + ")");
+                    }
+                    throw new Problem(502, "page", url.Host + " に接続できません。(" + e.Status + ")");
+                }
+            }
+            throw new Problem(502, "page", "予想ページの転送が多すぎます。");
+        }
+
+        private static byte[] ReadAll(Stream stream)
+        {
+            var all = new MemoryStream();
+            var buffer = new byte[16384];
+            int n;
+            while ((n = stream.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                all.Write(buffer, 0, n);
+                if (all.Length > MaxBytes) throw new Problem(502, "page", "予想ページが大きすぎます。");
+            }
+            return all.ToArray();
+        }
+    }
+
+    /// <summary>画面とデータを配る小さな Web サーバー。</summary>
+    public sealed class WebServer
+    {
+        private const string Policy = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        private static readonly Dictionary<string, string> Types = new Dictionary<string, string>
+        {
+            { ".html", "text/html; charset=utf-8" },
+            { ".js", "text/javascript; charset=utf-8" },
+            { ".css", "text/css; charset=utf-8" },
+            { ".svg", "image/svg+xml" },
+            { ".png", "image/png" },
+            { ".webmanifest", "application/manifest+json; charset=utf-8" },
+        };
+
+        private readonly string root;
+        private readonly JvLink link;
+        private readonly TcpListener listener;
+        public readonly int Port;
+
+        public WebServer(string root, int port, JvLink link)
+        {
+            this.root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            this.link = link;
+            listener = new TcpListener(IPAddress.Any, port);
+            listener.ExclusiveAddressUse = true;
+            listener.Start();
+            Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+
+        public void Serve()
+        {
+            while (true)
+            {
+                TcpClient client = listener.AcceptTcpClient();
+                var thread = new Thread(() => Talk(client));
+                thread.IsBackground = true;
+                thread.Start();
+            }
+        }
+
+        private void Talk(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    client.ReceiveTimeout = 10000;
+                    client.SendTimeout = 30000;
+                    client.NoDelay = true;
+                    NetworkStream stream = client.GetStream();
+                    var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    string[] first = ReadHead(stream, headers);
+                    if (first == null) return;
+                    bool local = IPAddress.IsLoopback(((IPEndPoint)client.Client.RemoteEndPoint).Address);
+                    Reply reply;
+                    try
+                    {
+                        reply = Answer(first[0], first[1], headers, local);
+                    }
+                    catch (Problem problem)
+                    {
+                        reply = new Reply(problem.Status, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(problem.ToJson()));
+                    }
+                    catch (Exception e)
+                    {
+                        Console.WriteLine(e);
+                        reply = new Reply(500, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(new Problem(500, "bug", "プログラムの中でエラーが起きました。(" + e.Message + ")").ToJson()));
+                    }
+                    Send(stream, reply, first[0] == "HEAD");
+                }
+                catch (IOException) { }      // 相手が途中で切った
+                catch (SocketException) { }
+            }
+        }
+
+        private sealed class Reply
+        {
+            public readonly int Status;
+            public readonly string Type;
+            public readonly byte[] Body;
+            public string Charset;
+            public bool Page;
+
+            public Reply(int status, string type, byte[] body)
+            {
+                Status = status;
+                Type = type;
+                Body = body;
+            }
+        }
+
+        private static string[] ReadHead(Stream stream, Dictionary<string, string> headers)
+        {
+            var head = new MemoryStream();
+            int tail = 0;
+            while (tail != 0x0d0a0d0a)
+            {
+                int b = stream.ReadByte();
+                if (b < 0 || head.Length > 16384) return null;
+                head.WriteByte((byte)b);
+                tail = (tail << 8) | b;
+            }
+            string[] lines = Encoding.ASCII.GetString(head.ToArray()).Split(new[] { "\r\n" }, StringSplitOptions.None);
+            foreach (string line in lines.Skip(1))
+            {
+                int colon = line.IndexOf(':');
+                if (colon > 0) headers[line.Substring(0, colon).Trim()] = line.Substring(colon + 1).Trim();
+            }
+            string[] first = lines[0].Split(' ');
+            return first.Length == 3 && first[1].StartsWith("/", StringComparison.Ordinal) ? first : null;
+        }
+
+        private static void Send(Stream stream, Reply reply, bool headOnly)
+        {
+            var head = new StringBuilder("HTTP/1.1 " + reply.Status + " " + (reply.Status < 300 ? "OK" : "Error") + "\r\n");
+            head.Append("Content-Type: " + reply.Type + "\r\nContent-Length: " + reply.Body.Length + "\r\nConnection: close\r\n");
+            head.Append("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: " + (reply.Page ? "no-cache" : "no-store") + "\r\n");
+            if (reply.Page) head.Append("Content-Security-Policy: " + Policy + "\r\n");
+            if (reply.Charset != null) head.Append("X-Source-Charset: " + reply.Charset + "\r\n");
+            byte[] bytes = Encoding.ASCII.GetBytes(head.Append("\r\n").ToString());
+            stream.Write(bytes, 0, bytes.Length);
+            if (!headOnly) stream.Write(reply.Body, 0, reply.Body.Length);
+            stream.Flush();
+        }
+
+        private Reply Answer(string method, string target, Dictionary<string, string> headers, bool local)
+        {
+            string host;
+            headers.TryGetValue("Host", out host);
+            host = host ?? "";
+            // 名前を差し替えて家の中のサーバーを読もうとするページ(DNS リバインディング)を断る
+            if (!Regex.IsMatch(host, @"^(localhost|\d+\.\d+\.\d+\.\d+)(:\d+)?$", RegexOptions.IgnoreCase)) throw new Problem(403, "host", "この名前では開けません。");
+            int mark = target.IndexOf('?');
+            string path = Uri.UnescapeDataString(mark < 0 ? target : target.Substring(0, mark));
+            Dictionary<string, string> query = Query(mark < 0 ? "" : target.Substring(mark + 1));
+            if (path == "/api/setup" && method == "POST")
+            {
+                string origin;
+                if (!local || (headers.TryGetValue("Origin", out origin) && origin != "http://" + host)) throw new Problem(403, "setup", "設定画面は、このソフトを動かしているパソコンでだけ開けます。");
+                link.OpenSetup();
+                return Json("{}");
+            }
+            if (method != "GET" && method != "HEAD") throw new Problem(405, "method", "この操作はできません。");
+            switch (path)
+            {
+                case "/api/status":
+                    return Json("{\"app\":\"keiba-ev\",\"local\":" + (local ? "true" : "false") + ",\"lan\":[" + string.Join(",", Network.Addresses().Select(a => Text.Json("http://" + a + ":" + Port))) + "]}");
+                case "/api/day":
+                    return Data(link.Get("0B15", Need(query, "date", @"^20\d{6}$"), 120));
+                case "/api/odds":
+                    return Data(link.Get("0B30", Need(query, "race", @"^20\d{10}$"), 10));
+                case "/api/page":
+                    string charset;
+                    byte[] page = PredictionPage.Load(Need(query, "url", @"^.{1,2000}$"), out charset);
+                    return new Reply(200, "text/plain; charset=x-user-defined", page) { Charset = charset };
+            }
+            return StaticFile(path);
+        }
+
+        private static Reply Json(string body)
+        {
+            return new Reply(200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(body));
+        }
+
+        private static Reply Data(byte[] body)
+        {
+            return new Reply(200, "application/octet-stream", body);
+        }
+
+        private static string Need(Dictionary<string, string> query, string name, string pattern)
+        {
+            string value;
+            if (!query.TryGetValue(name, out value) || !Regex.IsMatch(value, pattern)) throw new Problem(400, "query", name + " が正しくありません。");
+            return value;
+        }
+
+        private static Dictionary<string, string> Query(string text)
+        {
+            var out_ = new Dictionary<string, string>();
+            foreach (string pair in text.Split('&'))
+            {
+                int eq = pair.IndexOf('=');
+                if (eq > 0) out_[pair.Substring(0, eq)] = Uri.UnescapeDataString(pair.Substring(eq + 1).Replace('+', ' '));
+            }
+            return out_;
+        }
+
+        private Reply StaticFile(string path)
+        {
+            string type;
+            string file = null;
+            if (path.IndexOfAny(Path.GetInvalidPathChars()) < 0 && path.IndexOf(':') < 0) file = Path.GetFullPath(Path.Combine(root, path == "/" ? "index.html" : path.TrimStart('/')));
+            if (file == null || !file.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !Types.TryGetValue(Path.GetExtension(file), out type) || !File.Exists(file))
+            {
+                throw new Problem(404, "file", "ページがありません。");
+            }
+            return new Reply(200, type, File.ReadAllBytes(file)) { Page = true };
+        }
+    }
+
+    public static class Network
+    {
+        /// <summary>同じ Wi-Fi の端末から見える IPv4 アドレス。仮想の接続を外すため、出口のある接続だけにする。</summary>
+        public static List<string> Addresses()
+        {
+            var found = new List<string>();
+            try
+            {
+                foreach (NetworkInterface card in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (card.OperationalStatus != OperationalStatus.Up || card.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    IPInterfaceProperties about = card.GetIPProperties();
+                    if (!about.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))) continue;
+                    found.AddRange(about.UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Select(a => a.Address.ToString()));
+                }
+            }
+            catch (NetworkInformationException) { }
+            return found;
+        }
+    }
+
+    public static class Program
+    {
+        [DllImport("kernel32.dll")]
+        private static extern uint SetThreadExecutionState(uint state);
+
+        public static void Run(string root, int port, string[] shells, string script, bool open)
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
+            }
+            catch (NotSupportedException) { }
+            WebServer server = null;
+            for (int p = port; server == null; p++)
+            {
+                try
+                {
+                    server = new WebServer(root, p, new JvLink(shells, script));
+                }
+                catch (SocketException)
+                {
+                    if (AlreadyRunning(p))
+                    {
+                        Console.WriteLine("期待値ボードはすでに動いています。");
+                        if (open) Browse(p);
+                        return;
+                    }
+                    if (p >= port + 9) throw;
+                }
+            }
+            string line = new string('-', 60);
+            Console.WriteLine(line);
+            Console.WriteLine(" 期待値ボードを起動しました。このウィンドウを閉じると終わります。");
+            Console.WriteLine();
+            Console.WriteLine("   このパソコン              http://127.0.0.1:" + server.Port);
+            foreach (string address in Network.Addresses()) Console.WriteLine("   iPhone など(同じ Wi-Fi)  http://" + address + ":" + server.Port);
+            Console.WriteLine(line);
+            KeepAwake();
+            if (open) Browse(server.Port);
+            server.Serve();
+        }
+
+        /// <summary>動かしている間、パソコンが自動でスリープしないようにする(画面は消えてよい)。</summary>
+        private static void KeepAwake()
+        {
+            try
+            {
+                SetThreadExecutionState(0x80000001);
+            }
+            catch (Exception) { } // できなくても、ほかの動きには関係ない
+        }
+
+        private static bool AlreadyRunning(int port)
+        {
+            try
+            {
+                var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/status");
+                request.Timeout = 3000;
+                request.Proxy = null;
+                using (WebResponse response = request.GetResponse())
+                using (var reader = new StreamReader(response.GetResponseStream())) return reader.ReadToEnd().Contains("\"keiba-ev\"");
+            }
+            catch (WebException)
+            {
+                return false;
+            }
+        }
+
+        private static void Browse(int port)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("http://127.0.0.1:" + port + "/") { UseShellExecute = true });
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                Console.WriteLine(" ブラウザを開けませんでした。上のアドレスを自分で開いてください。");
+            }
+        }
+    }
+}

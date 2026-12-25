@@ -1,0 +1,3 @@
+# Windows の cmd は改行が CR LF でないと誤動作するので、どこで取り出しても変換させない
+*.bat -text
+*.cmd -text

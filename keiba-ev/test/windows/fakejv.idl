@@ -1,0 +1,22 @@
+// JV-Link と同じ呼び出し方(ProgID・関数名・引数の向き)をする、テスト用の偽物。
+import "oaidl.idl";
+import "ocidl.idl";
+
+[object, uuid(5C2D3B52-7F0B-4B63-9A0B-6A2B1C0E7A01), dual, nonextensible, pointer_default(unique)]
+interface IJVLink : IDispatch
+{
+  [id(1)] HRESULT JVInit([in] BSTR sid, [out, retval] long* result);
+  [id(2)] HRESULT JVSetUIProperties([out, retval] long* result);
+  [id(3)] HRESULT JVRTOpen([in] BSTR dataspec, [in] BSTR key, [out, retval] long* result);
+  [id(4)] HRESULT JVRead([out] BSTR* buff, [out] long* size, [out] BSTR* filename, [out, retval] long* result);
+  [id(5)] HRESULT JVClose([out, retval] long* result);
+  [id(6)] HRESULT JVFiledelete([in] BSTR filename, [out, retval] long* result);
+};
+
+[uuid(5C2D3B52-7F0B-4B63-9A0B-6A2B1C0E7A02), version(1.0)]
+library JVDTLabLib
+{
+  importlib("stdole2.tlb");
+  [uuid(5C2D3B52-7F0B-4B63-9A0B-6A2B1C0E7A03)]
+  coclass JVLink { [default] interface IJVLink; };
+};

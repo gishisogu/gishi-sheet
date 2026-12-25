@@ -1,0 +1,114 @@
+// 本物の Windows で、start.bat から JV-Link(偽物)までを通しで確かめる。GitHub Actions が build.cmd の後に動かす。
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { parseDay, parseOdds } from '../../public/lib/jv.js';
+import { dayRecords, oddsRecords } from '../jvdata.mjs';
+import { makeMarket, videoField } from '../market.mjs';
+
+const built = process.env.FAKE_JV_BUILD; // build.cmd の出力先
+const options = { skip: process.platform === 'win32' && built ? false : '偽の JV-Link を用意した Windows でだけ動かす', timeout: 120_000 };
+const APP = fileURLToPath(new URL('../../', import.meta.url));
+const CLSID = '{5C2D3B52-7F0B-4B63-9A0B-6A2B1C0E7A03}';
+const RACE = { date: '20261226', track: 6, number: 11 };
+const NAMES = 'アイウエオカキクケコサシスセソタチ'.split('').map((c) => `${c}テストホース`);
+const market = makeMarket(videoField());
+const cleanup = [];
+after(() => cleanup.reverse().forEach((f) => f()));
+
+const reg = (...args) => execFileSync('reg.exe', args, { stdio: 'pipe' });
+const HKLM = 'HKLM\\Software\\Classes';
+function register(bits) {
+  for (const view of [32, 64]) {
+    try { reg('delete', `${HKLM}\\CLSID\\${CLSID}`, '/f', `/reg:${view}`); } catch { /* まだ無い */ }
+  }
+  try { reg('delete', `${HKLM}\\JVDTLab.JVLink`, '/f'); } catch { /* まだ無い */ }
+  if (bits.length) reg('add', `${HKLM}\\JVDTLab.JVLink\\CLSID`, '/ve', '/d', CLSID, '/f');
+  for (const view of bits) {
+    const key = `${HKLM}\\CLSID\\${CLSID}\\InprocServer32`;
+    reg('add', key, '/ve', '/d', join(built, String(view), 'fakejv.dll'), '/f', `/reg:${view}`);
+    reg('add', key, '/v', 'ThreadingModel', '/d', 'Apartment', '/f', `/reg:${view}`);
+  }
+}
+
+let port = 18800;
+/** 日本語と空白の入ったフォルダーに置いた start.bat を起動する。 */
+async function start(bits, files) {
+  register(bits);
+  const base = mkdtempSync(join(tmpdir(), 'keiba-'));
+  const app = join(base, 'ダウンロード 期待値 (1)');
+  for (const name of ['public', 'windows', 'start.bat']) cpSync(join(APP, name), join(app, name), { recursive: true });
+  const jv = join(base, 'jv');
+  for (const view of ['32', '64']) mkdirSync(join(jv, view), { recursive: true });
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(jv, name), body);
+  const mine = ++port;
+  const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${join(app, 'start.bat')}" -NoBrowser -Port ${mine}"`], {
+    env: { ...process.env, FAKE_JV: jv }, windowsVerbatimArguments: true,
+  });
+  let output = '';
+  for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { output += new TextDecoder('shift_jis').decode(d); });
+  const stop = () => { try { execFileSync('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'pipe' }); } catch { /* 終わっている */ } };
+  cleanup.push(() => { stop(); rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); });
+  const get = async (path, init) => {
+    const response = await fetch(`http://127.0.0.1:${mine}${path}`, init);
+    return { status: response.status, body: Buffer.from(await response.arrayBuffer()) };
+  };
+  for (let i = 0; ; i++) {
+    try {
+      const { status } = await get('/api/status');
+      assert.equal(status, 200);
+      break;
+    } catch (error) {
+      if (i > 150 || child.exitCode !== null) throw new Error(`起動しない: ${error.message}\n${output}`);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+  return { get, jv, stop, output: () => output, port: mine };
+}
+const errorOf = ({ body }) => JSON.parse(body.toString('utf8'));
+
+test('32bit の JV-Link: 出馬表とオッズが 1 バイトも変わらず届き、次は新しいオッズになる', options, async () => {
+  const day = dayRecords(RACE, { name: 'ホープフルＳ', grade: 'A', names: NAMES });
+  const first = oddsRecords(RACE, market.odds);
+  const app = await start([32], { '32/0B15_20261226.bin': day, '32/0B30_202612260611.bin': first });
+  assert.match(app.output(), /期待値ボードを起動しました/, '日本語が文字化けしない');
+  assert.equal((await app.get('/')).status, 200);
+  const card = (await app.get('/api/day?date=20261226')).body;
+  assert.ok(card.equals(day), '出馬表');
+  assert.equal(parseDay(card)[0].horses[16].name, 'チテストホース');
+  const odds = (await app.get('/api/odds?race=202612260611')).body;
+  assert.ok(odds.equals(first), 'オッズ');
+  assert.equal(Object.keys(parseOdds(odds, RACE).odds.trifecta).length, 17 * 16 * 15);
+  writeFileSync(join(app.jv, '32/0B30_202612260611.bin'), oddsRecords(RACE, market.odds, { time: '12260930' }));
+  await new Promise((r) => setTimeout(r, 10_500));
+  assert.equal(parseOdds((await app.get('/api/odds?race=202612260611')).body, RACE).times.win.clock, '09:30', '古いオッズを使い回さない');
+  const none = await app.get('/api/odds?race=202612260612');
+  assert.deepEqual([none.status, errorOf(none).code], [404, '-1']);
+  await app.get('/api/setup', { method: 'POST' });
+  for (let i = 0; i < 100 && !/setup/.test(existsSync(join(app.jv, '32/log.txt')) ? readFileSync(join(app.jv, '32/log.txt'), 'utf8') : ''); i++) await new Promise((r) => setTimeout(r, 200));
+  assert.match(readFileSync(join(app.jv, '32/log.txt'), 'utf8'), /delete 0B30202612260611\.rtd[\s\S]*setup/);
+  app.stop();
+});
+
+test('32bit に利用キーが無くても、64bit の JV-Link が使えればそちらで取る', options, async () => {
+  const bytes = oddsRecords(RACE, market.odds);
+  const app = await start([32, 64], { '32/code.txt': '-303', '64/0B30_202612260611.bin': bytes });
+  assert.ok((await app.get('/api/odds?race=202612260611')).body.equals(bytes));
+  app.stop();
+});
+
+test('JV-Link が使えない理由を日本語で伝える', options, async () => {
+  const none = await start([], {});
+  const missing = errorOf(await none.get('/api/odds?race=202612260611'));
+  assert.equal(missing.code, 'missing');
+  assert.match(missing.error, /JV-Link が入っていません/);
+  none.stop();
+  const app = await start([64], { '64/code.txt': '-303' });
+  const key = errorOf(await app.get('/api/odds?race=202612260611'));
+  assert.deepEqual([key.code, key.setup], ['-303', true]);
+  app.stop();
+});

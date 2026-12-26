@@ -212,9 +212,9 @@ test('失敗したら待って試し直し、続けてだめなら止めて理�
 
   const second_ = fakeSite();
   const stuck = second_.make();
-  second_.fail = [1, 2, 3, 4].map(() => ({ code: '-411' }));
+  second_.fail = Array(7).fill({ code: '-411' });
   await stuck.start();
-  assert.deepEqual([second_.waits, stuck.study.error.message, stuck.study.running, stuck.study.on], [[7, 20, 60], 'だめ', false, true]);
+  assert.deepEqual([second_.waits, stuck.study.error.message, stuck.study.running, stuck.study.on], [[7, 20, 60, 600, 600, 600], 'だめ', false, true]);
   second_.fail = [{ code: '-303', setup: true }];
   second_.waits = [];
   await stuck.start();

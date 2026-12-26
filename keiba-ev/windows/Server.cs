@@ -421,6 +421,9 @@ namespace KeibaEv
             {
                 case -1:
                     return new Problem(404, "-1", "JRA-VAN にまだデータがありません。");
+                case -112: // 期間の終わりを決めて取る呼び方を、古い JV-Link は知らない
+                case -113:
+                    return new Problem(502, parts[2], "JV-Link が古いようです。新しい JV-Link を入れてください。" + where);
                 case -211:
                     return new Problem(502, "-211", "JV-Link の設定に問題があります。設定を開き、保存先のフォルダーを確かめて OK を押してください。直らなければ JV-Link を入れ直してください。" + where) { Setup = true, TryOther = true };
                 case -301:
@@ -750,7 +753,7 @@ namespace KeibaEv
                     Reply reply;
                     try
                     {
-                        reply = Answer(first[0], first[1], headers, local, stream);
+                        reply = Answer(first[0], first[1], headers, local, ReadBody(stream, headers));
                     }
                     catch (Problem problem)
                     {
@@ -805,11 +808,12 @@ namespace KeibaEv
             return first.Length == 3 && first[1].StartsWith("/", StringComparison.Ordinal) ? first : null;
         }
 
+        /// <summary>送られてきた中身(無ければ空)。断る要求でも読み切る。読み残して閉じると、断る返事が相手に届かない。</summary>
         private static byte[] ReadBody(Stream stream, Dictionary<string, string> headers)
         {
             string length;
-            int size;
-            if (!headers.TryGetValue("Content-Length", out length) || !int.TryParse(length, out size) || size < 1 || size > 8000000) throw new Problem(400, "body", "中身がありません。");
+            int size = 0;
+            if (headers.TryGetValue("Content-Length", out length) && (!int.TryParse(length, out size) || size < 0 || size > 8000000)) throw new Problem(400, "body", "送られてきた中身が大きすぎます。");
             var body = new byte[size];
             for (int at = 0, read; at < size; at += read)
             {
@@ -832,7 +836,7 @@ namespace KeibaEv
             stream.Flush();
         }
 
-        private Reply Answer(string method, string target, Dictionary<string, string> headers, bool local, Stream stream)
+        private Reply Answer(string method, string target, Dictionary<string, string> headers, bool local, byte[] body)
         {
             string host;
             headers.TryGetValue("Host", out host);
@@ -848,7 +852,7 @@ namespace KeibaEv
                 OnlyHere(local && (!headers.TryGetValue("Origin", out origin) || origin == "http://" + host));
                 if (path == "/api/setup") link.OpenSetup();
                 else if (path == "/api/quit") new Thread(Quit).Start();
-                else shelf.Put("study", ReadBody(stream, headers));
+                else if (body.Length > 0) shelf.Put("study", body);
                 return Json("{}");
             }
             if (method != "GET" && method != "HEAD") throw new Problem(405, "method", "この操作はできません。");

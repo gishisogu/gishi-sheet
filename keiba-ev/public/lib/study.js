@@ -4,7 +4,7 @@ import { LEARNED, VERSION, addRace, newDay, packDay, readWeek, weeksOf } from '.
 import { raceId } from './race.js';
 
 const RACES_A_WEEK = 65; // 残り時間の見積もりに使う
-const WAITS = [7, 20, 60]; // 失敗したときに、待ってから試し直す秒数。それでもだめなら止める
+const WAITS = [7, 20, 60, 600, 600, 600]; // 失敗したときに、待ってから試し直す秒数。それでもだめなら止める
 export const ALL = '99999999'; // きのうまで全部
 
 /**

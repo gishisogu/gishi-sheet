@@ -155,7 +155,7 @@ select, input, textarea {
 .plan label { display: block; margin: 14px 0 0; font-size: 13px; color: var(--dim); }
 .plan select { width: auto; min-width: 150px; margin-left: 8px; }
 .grade { flex: none; min-width: 52px; padding: 2px 8px; border-radius: 4px; font-size: 14px; line-height: 1.5; text-align: center; background: var(--tint); color: var(--dim); }
-.grade:is(.g4, .g5) { background: var(--go-bg); color: var(--go); }
+.grade:is(.g4, .g5) { color: var(--ink); }
 .grade.g6 { background: var(--go); color: var(--card); }
 .plan h2 .grade { font-size: 19px; }
 .plan .rate { font-size: 13px; font-weight: 400; color: var(--dim); }

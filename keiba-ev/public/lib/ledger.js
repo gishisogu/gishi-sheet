@@ -4,9 +4,9 @@ import { GRADES } from './plan.js';
 
 const KEEP = 3000; // 残しておくレース数。1 日 36 レースなら 80 日分ほど
 
-/** 決めた買い目を、記録の 1 件にする。 */
-export const entryOf = ({ grade, rate, hit, picks, total, payout }, at) => ({
-  at, grade, rate: +rate.toFixed(4), hit: +hit.toFixed(4), total, payout,
+/** 決めた買い目を、記録の 1 件にする。out は、決めたときに取消・除外だった頭数。 */
+export const entryOf = ({ grade, rate, hit, picks, total, payout }, at, out = 0) => ({
+  at, out, grade, rate: +rate.toFixed(4), hit: +hit.toFixed(4), total, payout,
   picks: picks.map(({ key, stake, odds, fair, prob }) => ({ key, stake, odds, fair: +fair.toFixed(2), prob: +prob.toFixed(4) })), result: null,
 });
 

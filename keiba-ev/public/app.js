@@ -9,7 +9,7 @@ import { STERN4, evaluate } from './lib/engine.js';
 import { decodeHtml } from './lib/html.js';
 import { parseDay, parseOdds } from './lib/jv.js';
 import { entryOf, judge, planOf, trim } from './lib/ledger.js';
-import { phaseOf, planRace, stakeFor } from './lib/plan.js';
+import { BUY, phaseOf, planRace, stakeFor } from './lib/plan.js';
 import { FIELDS, check, findPosts, readPrediction } from './lib/prediction.js';
 import { TRACKS, parseRaceId, raceId, raceLabel, sameRace } from './lib/race.js';
 import { alertsView, betsView, headerView, oddsView, pickerView, predictionView, recordView, settingsView } from './views.js';
@@ -199,13 +199,18 @@ function decide(race, snapshot, at, { result }) {
   const start = startOf(race, state.cards);
   const phase = phaseOf(start);
   if (phase === 'over' || oddsState(snapshot) === 'final') return state.boards.get(id)?.plan ?? (entry ? planOf(entry) : null);
-  if (state.cards[id]?.cancelled) return null;
+  const card = state.cards[id];
+  if (card?.cancelled) return null;
   const { payout } = state.settings;
-  const kept = entry && (entry.payout === payout ? entry.picks : entry.picks.map((x) => ({ ...x, stake: stakeFor(payout, x.odds) })));
+  if (card?.info?.course?.startsWith('障害')) return { grade: null, picks: [], payout, jump: true };
+  const out = snapshot.horses.filter((x) => x.scratched).length;
+  // 決めたあとで除外の馬が出ると、枠連の割が大きく変わる。まだ間に合い、買うと決めていなかったレースなら決め直す
+  const stale = entry && phase === 'now' && entry.grade < BUY && out > (entry.out ?? 0);
+  const kept = entry && !stale && (entry.payout === payout ? entry.picks : entry.picks.map((x) => ({ ...x, stake: stakeFor(payout, x.odds) })));
   const plan = planRace(snapshot.horses, snapshot.odds, { discount: result?.discount ?? DISCOUNTS[state.settings.discount], payout, kept }) ?? (entry ? planOf(entry) : null);
-  const ready = entry ? entry.payout !== payout : phase !== 'before' && phaseOf(start, at) !== 'before' && oddsState(snapshot) === 'live';
+  const ready = entry ? stale || entry.payout !== payout : phase !== 'before' && phaseOf(start, at) !== 'before' && oddsState(snapshot) === 'live';
   if (plan?.grade && ready) {
-    state.records[id] = entryOf(plan, entry?.at ?? Date.now());
+    state.records[id] = entryOf(plan, stale || !entry ? Date.now() : entry.at, stale || !entry ? out : entry.out);
     saveRecords();
   }
   return plan;

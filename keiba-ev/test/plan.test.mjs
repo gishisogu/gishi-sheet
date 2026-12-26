@@ -30,13 +30,13 @@ test('付きすぎている組から先に買う。ズレは全部を信じず�
   assert.ok(p.rate > plan().rate + 0.1);
   for (const x of p.picks.filter((b) => keys.includes(b.key))) {
     near(x.odds / x.fair, 2, 0.05);
-    assert.ok(x.prob < (0.775 / x.fair) * 0.9, '馬連から見た確率より低く見る');
+    assert.ok(x.prob < (0.775 / x.fair) * 0.95, '馬連から見た確率より低く見る');
     assert.ok(x.prob * x.odds > 1 && x.prob * x.odds < 0.775 * 2);
   }
 });
 
 test('設定は推定回収率で決まる', () => {
-  assert.deepEqual([1.3, 1.1, 1.0999, 1.05, 1, 0.95, 0.9, 0.8999, 0.5].map(gradeOf), [6, 6, 5, 5, 4, 3, 2, 1, 1]);
+  assert.deepEqual([1.3, 1, 0.9999, 0.95, 0.92, 0.89, 0.86, 0.8599, 0.5].map(gradeOf), [6, 6, 5, 5, 4, 3, 2, 1, 1]);
   const grades = [1, 1.3, 1.6, 2, 2.6].map((times) => plan(generous(popular.slice(1, 5), times)).grade);
   assert.deepEqual(grades, [...grades].sort());
   assert.equal(grades.at(-1), GRADES[0][0]);
@@ -47,7 +47,7 @@ test('馬連のオッズがそろうまでは、単勝オッズから妥当な�
   const full = plan(generous(keys, 1.8));
   const early = plan({ ...generous(keys, 1.8), quinella: Object.fromEntries(Object.entries(odds.quinella).slice(0, 20)) });
   assert.deepEqual(early.picks.slice(0, 3).map((x) => x.key).sort(), full.picks.slice(0, 3).map((x) => x.key).sort());
-  near(early.rate, full.rate, 0.03);
+  assert.ok(early.rate < full.rate && early.rate > plan().rate + 0.05, '単勝から出した値は粗いので、ズレをより大きく割り引く');
   assert.equal(plan({ bracket: odds.bracket }), null, 'どちらも無ければ決めない');
 });
 

@@ -316,7 +316,10 @@ textarea { min-height: 96px; line-height: 1.4; }
 .setting label { display: block; font-weight: 700; margin-bottom: 6px; }
 .setting p { margin-top: 6px; font-size: 13px; color: var(--dim); }
 .setting select { font-weight: 400; }
-.setting .address { font-size: 17px; font-weight: 700; color: var(--ink); user-select: all; overflow-wrap: anywhere; }
+.setting .address { margin-top: 14px; font-size: 17px; font-weight: 700; color: var(--ink); user-select: all; overflow-wrap: anywhere; }
+.setting label + .address { margin-top: 6px; }
+.setting .address a { display: inline-block; padding: 6px 0; }
+.setting .button { margin-top: 8px; }
 .setting input[type="range"] { padding: 0; min-height: 32px; accent-color: var(--go); }
 .setting .check { display: flex; align-items: center; gap: 10px; margin: 0; }
 .setting .check input { width: 22px; height: 22px; min-height: 0; accent-color: var(--go); }

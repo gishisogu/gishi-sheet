@@ -876,6 +876,36 @@ export function predictionView(root, actions, state) {
 
 /* ---------- 設定 ---------- */
 
+/** パソコンでは「iPhone でも見る」、iPhone では「外でも見る」の説明。away は、家の外からも使える Tailscale のアドレス。 */
+function phoneHelp({ local, lan, away }, actions) {
+  const site = h('a', { className: 'button small', href: 'https://tailscale.com/download', target: '_blank', rel: 'noopener' }, 'Tailscale の公式ページを開く');
+  const join = '外でも見るには、Tailscale(個人は無料)をパソコンと iPhone の両方に入れ、同じアカウントでサインインします。終わると、外でも使えるアドレスがここに出ます。';
+  const apart = '資金と成績は開いたアドレスごとに別々に残るので、これからは';
+  if (!local) {
+    const title = h('label', null, '外でも見る');
+    if (away.includes(location.origin) || /[a-z]/i.test(location.hostname)) { // 名前で開いているのも Tailscale
+      return [title, h('p', null, `いまのアドレスは、iPhone の Tailscale がオンなら、家でも外でも開けます。${navigator.standalone ? '' : 'Safari の共有ボタンの「ホーム画面に追加」で、次からすぐ開けます。'}`)];
+    }
+    if (!away.length) return [title, h('p', null, `いまのアドレスは、パソコンと同じ Wi-Fi のときだけ開けます。${join}`), site];
+    return [title, away.map((url) => h('p', { className: 'address' }, h('a', { href: url }, url))),
+      h('p', null, `iPhone の Tailscale をオンにしてから、上のアドレスを開きます。家でも外でも使えます。${apart}上のアドレスだけを使ってください。`)];
+  }
+  const allow = button('開けないときは、Windows の許可を付ける', async () => {
+    allow.disabled = true;
+    told.textContent = 'Windows の確認が出たら「はい」を選んでください。Tailscale を通って来る通信だけを許可します。';
+    told.textContent = await actions.allowPhone();
+    allow.disabled = false;
+  }, 'button small');
+  const told = h('p', { role: 'status' });
+  return [h('label', null, 'iPhone でも見る'),
+    away.map((url) => h('p', { className: 'address' }, url)),
+    away.length > 0 && [h('p', null, 'iPhone の Tailscale をオンにして、Safari で上のアドレスを開きます。家でも外でも使えます。'), allow, told],
+    lan.map((url) => h('p', { className: 'address' }, url)),
+    lan.length > 0 && h('p', null, away.length ? `こちらは、パソコンと同じ Wi-Fi のときだけ開けます。${apart}上のアドレスだけを使ってください。`
+      : 'パソコンと同じ Wi-Fi につないだ iPhone の Safari で、上のアドレスを開きます。はじめて起動したときに Windows が通信の許可を求めたら「許可」を選んでください。'),
+    !away.length && [h('p', null, join), site]];
+}
+
 export function settingsView(root, actions, state) {
   const { settings } = state;
   const pick = (name, label, options, help, parse = (v) => v) => {
@@ -887,6 +917,7 @@ export function settingsView(root, actions, state) {
     oninput: () => { weight.textContent = `${slider.value}%`; }, onchange: () => actions.setSetting({ marketWeight: slider.value / 100 }) });
   const awake = h('input', { type: 'checkbox', checked: settings.keepAwake, onchange: () => actions.setSetting({ keepAwake: awake.checked }) });
   const phone = h('div', { className: 'setting' });
+  let shown = '';
   const discountNow = h('p');
   const version = h('p', { className: 'block foot' });
   root.append(
@@ -910,11 +941,14 @@ export function settingsView(root, actions, state) {
       '一覧のおすすめ順は、期待値の高さと当たりやすさの両方で並べます(ケリー基準の資金成長率)。期待値だけで並べると、めったに当たらない大穴が上に来ます。',
     ].map((t) => h('li', null, t)))), version);
   return (next) => {
-    const { lan, local } = next.server;
-    version.textContent = next.server.version ? `版${next.server.version}。パソコンで start.bat を開くたびに、新しい版があれば自動で入れ替わります。` : '';
-    phone.hidden = !local || !lan.length;
-    phone.replaceChildren(h('label', null, 'iPhone でも見る'), ...lan.map((address) => h('p', { className: 'address' }, address)),
-      h('p', null, 'パソコンと同じ Wi-Fi につないだ iPhone の Safari で、上のアドレスを開きます。はじめて起動したときに Windows が通信の許可を求めたら「許可」を選んでください。'));
+    const { server } = next;
+    version.textContent = server.version ? `版${server.version}。パソコンで start.bat を開くたびに、新しい版があれば自動で入れ替わります。` : '';
+    phone.hidden = server.version == null; // まだパソコンに聞けていない
+    const about = JSON.stringify(server);
+    if (!phone.hidden && about !== shown) { // 同じ内容なら描き直さない(ボタンの状態のため)
+      shown = about;
+      phone.replaceChildren(...phoneHelp(server, actions).flat().filter(Boolean));
+    }
     const d = next.result?.discount;
     discountNow.textContent = d
       ? `いまの計算: 2着 ${d.lambda.toFixed(2)}・3着 ${d.tau.toFixed(2)}${d.source === 'stern4' ? '(3連単オッズがまだ無いので一般的な補正)' : ''}。小さいほど、人気馬が2着・3着に来る確率を低く見ます。`

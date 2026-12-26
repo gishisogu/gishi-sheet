@@ -749,11 +749,13 @@ namespace KeibaEv
                     var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     string[] first = ReadHead(stream, headers);
                     if (first == null) return;
-                    bool local = IPAddress.IsLoopback(((IPEndPoint)client.Client.RemoteEndPoint).Address);
+                    string host = HeaderOf(headers, "Host");
+                    // 中継するソフトを通ると、外からの通信もこのパソコンから来たように見えるので、開いているアドレスでも確かめる
+                    bool local = IPAddress.IsLoopback(((IPEndPoint)client.Client.RemoteEndPoint).Address) && Regex.IsMatch(host, @"^(localhost|127\.0\.0\.1)(:\d+)?$", RegexOptions.IgnoreCase);
                     Reply reply;
                     try
                     {
-                        reply = Answer(first[0], first[1], headers, local, ReadBody(stream, headers));
+                        reply = Answer(first[0], first[1], headers, host, local, ReadBody(stream, headers));
                     }
                     catch (Problem problem)
                     {
@@ -764,7 +766,7 @@ namespace KeibaEv
                         Console.WriteLine(e);
                         reply = new Reply(500, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(new Problem(500, "bug", "プログラムの中でエラーが起きました。(" + e.Message + ")").ToJson()));
                     }
-                    Send(stream, reply, first[0] == "HEAD");
+                    Send(stream, reply, first[0] == "HEAD", !local && HeaderOf(headers, "Accept-Encoding").Contains("gzip"));
                 }
                 catch (IOException) { }      // 相手が途中で切った
                 catch (SocketException) { }
@@ -787,6 +789,12 @@ namespace KeibaEv
             }
         }
 
+        private static string HeaderOf(Dictionary<string, string> headers, string name)
+        {
+            string value;
+            return headers.TryGetValue(name, out value) ? value : "";
+        }
+
         private static string[] ReadHead(Stream stream, Dictionary<string, string> headers)
         {
             var head = new MemoryStream();
@@ -795,6 +803,7 @@ namespace KeibaEv
             {
                 int b = stream.ReadByte();
                 if (b < 0 || head.Length > 16384) return null;
+                if (b == 0x16 && head.Length == 0) return null; // https:// でつなごうとしている。すぐ閉じれば、ブラウザが待たずに http:// でやり直す
                 head.WriteByte((byte)b);
                 tail = (tail << 8) | b;
             }
@@ -823,35 +832,45 @@ namespace KeibaEv
             return body;
         }
 
-        private static void Send(Stream stream, Reply reply, bool headOnly)
+        /// <summary>zip は圧縮してよい相手かどうか。オッズは 3 分の 1 になり、外で見るときの通信量が減る。</summary>
+        private static void Send(Stream stream, Reply reply, bool headOnly, bool zip)
         {
+            zip = zip && reply.Body.Length > 1000 && reply.Type != "image/png";
+            byte[] body = zip ? Zip(reply.Body) : reply.Body;
             var head = new StringBuilder("HTTP/1.1 " + reply.Status + " " + (reply.Status < 300 ? "OK" : "Error") + "\r\n");
-            head.Append("Content-Type: " + reply.Type + "\r\nContent-Length: " + reply.Body.Length + "\r\nConnection: close\r\n");
+            head.Append("Content-Type: " + reply.Type + "\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n");
+            if (zip) head.Append("Content-Encoding: gzip\r\n");
             head.Append("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: " + (reply.Page ? "no-cache" : "no-store") + "\r\n");
             if (reply.Page) head.Append("Content-Security-Policy: " + Policy + "\r\n");
             if (reply.Charset != null) head.Append("X-Source-Charset: " + reply.Charset + "\r\n");
             byte[] bytes = Encoding.ASCII.GetBytes(head.Append("\r\n").ToString());
             stream.Write(bytes, 0, bytes.Length);
-            if (!headOnly) stream.Write(reply.Body, 0, reply.Body.Length);
+            if (!headOnly) stream.Write(body, 0, body.Length);
             stream.Flush();
         }
 
-        private Reply Answer(string method, string target, Dictionary<string, string> headers, bool local, byte[] body)
+        private static byte[] Zip(byte[] body)
         {
-            string host;
-            headers.TryGetValue("Host", out host);
-            host = host ?? "";
-            // 名前を差し替えて家の中のサーバーを読もうとするページ(DNS リバインディング)を断る
-            if (!Regex.IsMatch(host, @"^(localhost|\d+\.\d+\.\d+\.\d+)(:\d+)?$", RegexOptions.IgnoreCase)) throw new Problem(403, "host", "この名前では開けません。");
+            var small = new MemoryStream();
+            using (var zip = new GZipStream(small, CompressionMode.Compress)) zip.Write(body, 0, body.Length);
+            return small.ToArray();
+        }
+
+        private Reply Answer(string method, string target, Dictionary<string, string> headers, string host, bool local, byte[] body)
+        {
+            // 名前を差し替えて家の中のサーバーを読もうとするページ(DNS リバインディング)を断る。
+            // 点の無い名前(パソコンの名前)と Tailscale の .ts.net は、よそのページの作り手が用意できないので通す
+            if (!Regex.IsMatch(host, @"^(\d+\.\d+\.\d+\.\d+|[a-z0-9-]+|[a-z0-9.-]+\.ts\.net)(:\d+)?$", RegexOptions.IgnoreCase)) throw new Problem(403, "host", "この名前では開けません。");
             int mark = target.IndexOf('?');
             string path = Uri.UnescapeDataString(mark < 0 ? target : target.Substring(0, mark));
             Dictionary<string, string> query = Query(mark < 0 ? "" : target.Substring(mark + 1));
-            if (method == "POST" && (path == "/api/setup" || path == "/api/quit" || path == "/api/study"))
+            if (method == "POST" && (path == "/api/setup" || path == "/api/quit" || path == "/api/study" || path == "/api/allow"))
             {
-                string origin;
-                OnlyHere(local && (!headers.TryGetValue("Origin", out origin) || origin == "http://" + host));
+                string origin = HeaderOf(headers, "Origin");
+                OnlyHere(local && (origin == "" || origin == "http://" + host));
                 if (path == "/api/setup") link.OpenSetup();
                 else if (path == "/api/quit") new Thread(Quit).Start();
+                else if (path == "/api/allow") Allow();
                 else if (body.Length > 0) shelf.Put("study", body);
                 return Json("{}");
             }
@@ -859,7 +878,7 @@ namespace KeibaEv
             switch (path)
             {
                 case "/api/status":
-                    return Json("{\"app\":\"keiba-ev\",\"version\":" + Text.Json(version) + ",\"local\":" + (local ? "true" : "false") + ",\"lan\":[" + string.Join(",", Network.Addresses().Select(a => Text.Json("http://" + a + ":" + Port))) + "]}");
+                    return Json("{\"app\":\"keiba-ev\",\"version\":" + Text.Json(version) + ",\"local\":" + (local ? "true" : "false") + ",\"lan\":" + Urls(Network.Nearby()) + ",\"away\":" + Urls(Network.Anywhere()) + "}");
                 case "/api/day":
                     return Data(link.Get("0B15", Need(query, "date", @"^20\d{6}$"), 120));
                 case "/api/odds":
@@ -880,6 +899,36 @@ namespace KeibaEv
                     return new Reply(200, "text/plain; charset=x-user-defined", page) { Charset = charset };
             }
             return StaticFile(path);
+        }
+
+        private string Urls(IEnumerable<string> addresses)
+        {
+            return "[" + string.Join(",", addresses.Select(a => Text.Json("http://" + a + ":" + Port))) + "]";
+        }
+
+        /// <summary>Tailscale を通って来る通信を、Windows のファイアウォールに通させる。管理者の確認が出て、答えるまで待つ。</summary>
+        private void Allow()
+        {
+            string card = NetworkInterface.GetAllNetworkInterfaces().Where(Network.IsTailscale).Select(x => x.Name).FirstOrDefault();
+            if (card == null) throw new Problem(409, "tailscale", "このパソコンの Tailscale が動いていません。");
+            string me = Process.GetCurrentProcess().MainModule.FileName;
+            string script = Path.GetFullPath(Path.Combine(root, "..", "windows", "allow.ps1"));
+            var start = new ProcessStartInfo(me, "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Program \"" + me + "\" -Port " + Port + " -Interface \"" + card + "\"");
+            start.UseShellExecute = true;
+            start.Verb = "runas";
+            start.WindowStyle = ProcessWindowStyle.Hidden;
+            try
+            {
+                using (Process process = Process.Start(start))
+                {
+                    process.WaitForExit();
+                    if (process.ExitCode != 0) throw new Problem(500, "allow", "許可を付けられませんでした。(" + process.ExitCode + ")");
+                }
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                throw new Problem(409, "declined", "Windows の確認で「はい」が選ばれなかったので、何も変えていません。");
+            }
         }
 
         /// <summary>新しい版と入れ替わるために終わる。返事を送り終えるまで少し待つ。</summary>
@@ -942,22 +991,35 @@ namespace KeibaEv
             return IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(x => x.Port == port);
         }
 
-        /// <summary>同じ Wi-Fi の端末から見える IPv4 アドレス。仮想の接続を外すため、出口のある接続だけにする。</summary>
-        public static List<string> Addresses()
+        /// <summary>同じ Wi-Fi の端末から見えるアドレス。仮想の接続を外すため、出口のある接続だけにする。</summary>
+        public static List<string> Nearby()
         {
-            var found = new List<string>();
+            return Addresses(x => !IsTailscale(x) && x.OperationalStatus == OperationalStatus.Up && x.NetworkInterfaceType != NetworkInterfaceType.Loopback
+                && x.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)));
+        }
+
+        /// <summary>家の外からも使えるアドレス。自分の端末どうしだけをつなぐ Tailscale が動いているときにだけある。</summary>
+        public static List<string> Anywhere()
+        {
+            return Addresses(IsTailscale).Where(a => a.StartsWith("100.", StringComparison.Ordinal)).ToList();
+        }
+
+        public static bool IsTailscale(NetworkInterface card)
+        {
+            return (card.Name + card.Description).IndexOf("Tailscale", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static List<string> Addresses(Func<NetworkInterface, bool> wanted)
+        {
             try
             {
-                foreach (NetworkInterface card in NetworkInterface.GetAllNetworkInterfaces())
-                {
-                    if (card.OperationalStatus != OperationalStatus.Up || card.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-                    IPInterfaceProperties about = card.GetIPProperties();
-                    if (!about.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))) continue;
-                    found.AddRange(about.UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Select(a => a.Address.ToString()));
-                }
+                return NetworkInterface.GetAllNetworkInterfaces().Where(wanted).SelectMany(x => x.GetIPProperties().UnicastAddresses)
+                    .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Select(a => a.Address.ToString()).ToList();
             }
-            catch (NetworkInformationException) { }
-            return found;
+            catch (NetworkInformationException)
+            {
+                return new List<string>();
+            }
         }
     }
 
@@ -998,8 +1060,9 @@ namespace KeibaEv
             Console.WriteLine(line);
             Console.WriteLine(" 期待値ボードを起動しました。このウィンドウを閉じると終わります。");
             Console.WriteLine();
-            Console.WriteLine("   このパソコン              http://127.0.0.1:" + server.Port);
-            foreach (string address in Network.Addresses()) Console.WriteLine("   iPhone など(同じ Wi-Fi)  http://" + address + ":" + server.Port);
+            Console.WriteLine("   このパソコン             http://127.0.0.1:" + server.Port);
+            foreach (string address in Network.Anywhere()) Console.WriteLine("   iPhone(家でも外でも)     http://" + address + ":" + server.Port);
+            foreach (string address in Network.Nearby()) Console.WriteLine("   iPhone(同じ Wi-Fi だけ)  http://" + address + ":" + server.Port);
             Console.WriteLine(line);
             KeepAwake();
             if (open) Browse(server.Port);

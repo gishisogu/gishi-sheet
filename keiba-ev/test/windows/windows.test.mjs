@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -174,6 +175,52 @@ test('過去の成績と時系列オッズ: 要る種別だけを読み、壊れ
   assert.equal(logOf(again).match(/JVOpen/g).length, opens);
   assert.deepEqual(JSON.parse((await again.get('/api/study')).body), { note: '結果' });
   again.stop();
+});
+
+test('外から: Tailscale のアドレスでも名前でも開け、小さく送る。操作はパソコンからだけで、Windows の許可も付けられる', options, async () => {
+  const ps = (script) => execFileSync('powershell.exe', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; ${script}`], { stdio: 'pipe' }).toString().trim();
+  const card = ps("(Get-NetAdapter | Where-Object Name -like 'vEthernet*' | Select-Object -First 1).Name"); // Docker が作る仮想の接続を Tailscale に見立てる
+  assert.ok(card, ps('Get-NetAdapter -IncludeHidden | Format-Table Name, InterfaceDescription, Status | Out-String -Width 200'));
+  const shell = `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+  const rule = 'keiba-ev (Tailscale)';
+  cleanup.push(() => ps(`Remove-NetFirewallRule -DisplayName 'keiba test', '${rule}' -ErrorAction SilentlyContinue; Remove-NetIPAddress -IPAddress 100.101.102.103 -Confirm:$false; Rename-NetAdapter -Name Tailscale -NewName '${card}'`));
+  ps(`Rename-NetAdapter -Name '${card}' -NewName Tailscale; [void](New-NetIPAddress -InterfaceAlias Tailscale -IPAddress 100.101.102.103 -PrefixLength 32 -SkipAsSource $true)`);
+  ps(`[void](New-NetFirewallRule -DisplayName 'keiba test' -Direction Inbound -Action Block -Program '${shell}')`); // はじめの確認で「キャンセル」を選んだパソコン
+
+  const app = await start([], {});
+  const away = `http://100.101.102.103:${app.port}`;
+  const status = JSON.parse((await app.get('/api/status')).body);
+  assert.deepEqual([status.local, status.away, status.lan.length], [true, [away], 1]);
+  assert.doesNotMatch(status.lan[0], /100\.101/);
+  assert.match(app.output(), new RegExp(`家でも外でも\\)\\s+${away}\\s`));
+
+  assert.equal((await (await fetch(`${away}/api/status`)).json()).local, false);
+  for (const path of ['app.js', 'icon.png']) {
+    const [near, far] = await Promise.all([`http://127.0.0.1:${app.port}`, away].map((x) => fetch(`${x}/${path}`)));
+    assert.deepEqual([near, far].map((x) => x.headers.get('content-encoding')), [null, path === 'app.js' ? 'gzip' : null]);
+    assert.ok(Buffer.from(await far.arrayBuffer()).equals(Buffer.from(await near.arrayBuffer())), path);
+  }
+
+  const ask = (host, path = '/api/status', method = 'GET') => new Promise((resolve, reject) => {
+    request({ host: '127.0.0.1', port: app.port, path, method, headers: { host }, agent: false }, (r) => {
+      let body = '';
+      r.on('data', (d) => { body += d; }).on('end', () => resolve([r.statusCode, JSON.parse(body).local]));
+    }).on('error', reject).end();
+  });
+  for (const name of ['my-pc', 'my-pc.tail1a2b.ts.net']) assert.deepEqual(await ask(`${name}:${app.port}`), [200, false], '中継を通っても、パソコンの中からとは見なさない');
+  assert.equal((await ask(`my-pc:${app.port}`, '/api/quit', 'POST'))[0], 403);
+  for (const name of ['evil.example', 'ts.net.evil.example', 'evil-ts.net']) assert.equal((await ask(name))[0], 403, name);
+  const https = Date.now(); // ブラウザが先に https:// を試しても、待たせない
+  await new Promise((resolve) => { connect(app.port, '127.0.0.1').on('error', resolve).on('close', resolve).write(Buffer.from('16030100050100000100', 'hex')); });
+  assert.ok(Date.now() - https < 2000);
+
+  assert.equal((await fetch(`${away}/api/allow`, { method: 'POST' })).status, 403);
+  for (let i = 0; i < 2; i++) assert.equal((await app.get('/api/allow', { method: 'POST' })).status, 200);
+  const rules = ps(`Get-NetFirewallRule -DisplayName 'keiba test', '${rule}' | ForEach-Object { @($_.DisplayName, $_.Enabled, $_.Action, ($_ | Get-NetFirewallPortFilter).LocalPort, ($_ | Get-NetFirewallAddressFilter).RemoteAddress, ($_ | Get-NetFirewallInterfaceFilter).InterfaceAlias, ($_ | Get-NetFirewallApplicationFilter).Program) -join '|' }`).split(/\r?\n/).sort();
+  assert.equal(rules.length, 2, rules.join('\n'));
+  assert.match(rules[0], /^keiba test\|False\|Block\|/);
+  assert.match(rules[1], new RegExp(`^keiba-ev \\(Tailscale\\)\\|True\\|Allow\\|${app.port}\\|100\\.64\\.0\\.0/(10|255\\.192\\.0\\.0)\\|Tailscale\\|.*powershell\\.exe$`, 'i'));
+  app.stop();
 });
 
 test('JV-Link が使えない理由を日本語で伝える', options, async () => {

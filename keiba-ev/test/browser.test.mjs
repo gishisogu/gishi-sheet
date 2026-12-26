@@ -69,7 +69,7 @@ const pages = new Map([[SITE, topPage(posts)], ...posts.map(({ track, name, url 
 })])]);
 
 const site = {
-  status: { local: true, lan: ['http://192.168.1.23:8787'], version: '3' },
+  status: {},
   day: (date) => {
     if (site.fail) return site.fail;
     if (date !== TODAY) return NOT_YET;
@@ -140,8 +140,8 @@ before(async () => {
   [browser, pc] = await Promise.all([engine.launch(), startMockPc(site)]);
 });
 beforeEach(() => {
-  Object.assign(site.status, { version: '3', local: true });
-  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, study: null, results: {}, plain: false, jump: null, star: {}, requests: [] });
+  Object.assign(site.status, { version: '3', local: true, lan: ['http://192.168.1.23:8787'], away: [] });
+  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, study: null, allow: null, results: {}, plain: false, jump: null, star: {}, requests: [] });
   errors = [];
 });
 after(async () => {
@@ -628,7 +628,46 @@ test('スマホ・小さいスマホ・パソコンの幅で横にはみ出さ�
       assert.ok(content <= screen, `${width}px の ${view}: ${content}px`);
     }
   }
-  await show('settings');
-  assert.match(await text('#settings'), /http:\/\/192\.168\.1\.23:8787/);
   assert.deepEqual(errors, []);
+});
+
+test('外でも見る: パソコンにも iPhone にも、いま要る案内だけを出す', options, async () => {
+  const help = '#settings .setting';
+  const AWAY = 'http://100.101.102.103:8787';
+  const here = pc.url.replace(/\/$/, '');
+  const look = async (status) => {
+    Object.assign(site.status, status);
+    await open();
+    await show('settings');
+    await until(help, '見る');
+    return text(help);
+  };
+  assert.match(await look({ away: [] }), /^iPhone でも見る\s+http:\/\/192\.168\.1\.23:8787[\s\S]*外でも見るには、Tailscale/);
+  assert.match(await look({ away: [AWAY] }), /^iPhone でも見る\s+http:\/\/100\.101\.102\.103:8787[\s\S]*http:\/\/192\.168\.1\.23:8787/);
+  site.allow = problem(409, 'declined', '何も変えていません。');
+  await page.click('text=Windows の許可を付ける');
+  await until(`${help} [role=status]`, '^何も変えていません。$');
+  site.allow = null;
+  await page.click('text=Windows の許可を付ける');
+  await until(`${help} [role=status]`, '^許可しました。');
+
+  // iPhone: 家の Wi-Fi のアドレスで開いているときは、外でも使えるほうへ案内する
+  assert.match(await look({ local: false, lan: [here], away: [] }), /^外でも見る\s+いまのアドレスは、パソコンと同じ Wi-Fi のときだけ開けます。外でも見るには、Tailscale/);
+  await look({ away: [AWAY] });
+  assert.equal(await page.locator(`${help} a`).getAttribute('href'), AWAY);
+  assert.match(await look({ lan: [], away: [here] }), /^外でも見る\s+いまのアドレスは、iPhone の Tailscale がオンなら、家でも外でも開けます。/);
+  assert.equal(await page.locator('text=Windows の許可を付ける').count(), 0, '許可を付けるのはパソコンだけ');
+  assert.deepEqual(errors, []);
+
+  // つながらなくなったときに見るところも、開き方で違う
+  for (const [status, where] of [
+    [{ local: true }, 'つながりません。パソコンで黒いウィンドウが開いたままか'], [{ local: false }, 'つながりません。iPhone の Tailscale がオンか、パソコンで'],
+    [{ lan: [here] }, 'つながりません。いまのアドレスは、パソコンと同じ Wi-Fi のときだけ使えます。外では「そのほか」'],
+  ]) {
+    Object.assign(site.status, status);
+    await openRace();
+    await page.route('**/api/odds*', (route) => route.abort());
+    await pass(31);
+    await until('#alerts', where);
+  }
 });

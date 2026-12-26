@@ -66,7 +66,7 @@ const state = {
   byKey: new Map(),
   calcError: null,
   notices: [],
-  server: { local: false, lan: [] },
+  server: { local: false, lan: [], away: [] },
   get prediction() {
     return (this.race ? this.predictions[raceId(this.race)] : this.waiting) ?? null;
   },
@@ -110,7 +110,10 @@ async function api(path, init) {
     response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(60_000), ...init });
     bytes = new Uint8Array(await response.arrayBuffer());
   } catch {
-    throw new ApiError({ code: 'server', error: 'パソコンの期待値ボードにつながりません。パソコンで黒いウィンドウが開いたままか確かめてください。' });
+    const { local, lan } = state.server;
+    throw new ApiError({ code: 'server', error: `パソコンの期待値ボードにつながりません。${
+      !local && lan.includes(location.origin) ? 'いまのアドレスは、パソコンと同じ Wi-Fi のときだけ使えます。外では「そのほか」に出ているアドレスで開いてください。'
+        : `${local ? '' : 'iPhone の Tailscale がオンか、'}パソコンで黒いウィンドウが開いたままか確かめてください。`}` });
   }
   if (response.ok) return { bytes, charset: response.headers.get('x-source-charset') };
   let reason;
@@ -589,6 +592,15 @@ const actions = {
   startStudy,
   stopStudy: past.stop,
   setStudyLimit: past.setLimit,
+  /** 外の iPhone からの通信を Windows に許可させる。管理者の確認に答えるまで待つ。 */
+  async allowPhone() {
+    try {
+      await api('/api/allow', { method: 'POST', signal: AbortSignal.timeout(300_000) });
+      return '許可しました。iPhone でもう一度開いてください。';
+    } catch (error) {
+      return error.message;
+    }
+  },
   async openSetup() {
     await api('/api/setup', { method: 'POST' }).catch(() => {});
   },

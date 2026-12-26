@@ -884,7 +884,7 @@ function phoneHelp({ local, lan, away }, actions) {
   if (!local) {
     const title = h('label', null, '外でも見る');
     if (away.includes(location.origin) || /[a-z]/i.test(location.hostname)) { // 名前で開いているのも Tailscale
-      return [title, h('p', null, `いまのアドレスは、iPhone の Tailscale がオンなら、家でも外でも開けます。${navigator.standalone ? '' : 'Safari の共有ボタンの「ホーム画面に追加」で、次からすぐ開けます。'}`)];
+      return [title, h('p', null, `いまのアドレスは、iPhone の Tailscale がオンなら、家でも外でも開けます。${navigator.standalone ? '' : 'Safari の共有ボタンの「ホーム画面に追加」で、次からすぐ開けます。資金と成績は Safari とは別に残るので、資金は追加したアイコンから開いて入れてください。'}`)];
     }
     if (!away.length) return [title, h('p', null, `いまのアドレスは、パソコンと同じ Wi-Fi のときだけ開けます。${join}`), site];
     return [title, away.map((url) => h('p', { className: 'address' }, h('a', { href: url }, url))),

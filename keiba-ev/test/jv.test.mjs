@@ -34,13 +34,15 @@ test('出馬表: 馬名・枠・発走時刻・距離・取消。新しいデー
   const day = parseDay(Buffer.concat([
     dayRecords(later, { name: '', start: '1625', distance: 1800, track: 24, age: 13, cls: '005', names: NAMES.slice(0, 9) }),
     dayRecords(RACE, { name: 'ホープフルＳ', grade: 'A', names: NAMES }),
-    dayRecords(RACE, { name: 'ホープフルＳ', grade: 'A', start: '1550', names: NAMES, scratched: [3] }),
+    dayRecords(RACE, { name: 'ホープフルＳ', short: 'ホープＳ', grade: 'A', start: '1550', names: NAMES, scratched: [3] }),
     dayRecords({ ...RACE, track: 44 }, { names: NAMES }),
   ]));
   assert.deepEqual(day.map((r) => [r.race.number, r.info.start, r.horses.length]), [[11, '15:50', 17], [12, '16:25', 9]], '地方競馬は入れず、発走順に並べる');
-  assert.deepEqual(day[0].info, { name: 'ホープフルＳ', grade: 'GⅠ', start: '15:50', course: '芝2000m' });
+  assert.deepEqual(day[0].info, { name: 'ホープフルＳ', short: 'ホープＳ', grade: 'GⅠ', start: '15:50', course: '芝2000m' });
   assert.deepEqual(day[0].horses[2], { num: 3, frame: 2, name: NAMES[2], scratched: true });
-  assert.deepEqual(day[1].info, { name: '3歳以上1勝クラス', grade: null, start: '16:25', course: 'ダート1800m' });
+  assert.deepEqual(day[1].info, { name: '3歳以上1勝クラス', short: '1勝クラス', grade: null, start: '16:25', course: 'ダート1800m' });
+  const short = (options) => parseDay(dayRecords(RACE, { names: NAMES, ...options }))[0].info.short;
+  assert.deepEqual([short({ name: '門松Ｓ' }), short({ name: '' }), short({ name: '', age: 18, track: 54 })], ['門松Ｓ', '2歳未勝利', '障害未勝利'], '短い名前が無ければ、レース名か条件から作る');
   assert.equal(parseDay(dayRecords(RACE, { names: NAMES, kind: '9' }))[0].cancelled, true);
 });
 

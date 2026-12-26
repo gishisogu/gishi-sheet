@@ -30,6 +30,7 @@ const KIND = {
 };
 const GRADES = { A: 'GⅠ', B: 'GⅡ', C: 'GⅢ', D: '重賞', F: 'J・GⅠ', G: 'J・GⅡ', H: 'J・GⅢ', L: '(L)' };
 const AGES = { 11: '2歳', 12: '3歳', 13: '3歳以上', 14: '4歳以上', 18: '障害3歳以上', 19: '障害4歳以上' };
+const SHORT_AGES = { 11: '2歳', 12: '3歳', 18: '障害', 19: '障害' };
 const CLASSES = { '005': '1勝クラス', '010': '2勝クラス', '016': '3勝クラス', 701: '新馬', 702: '未出走', 703: '未勝利', 999: 'オープン' };
 
 const sjis = new TextDecoder('shift_jis');
@@ -98,8 +99,11 @@ export function parseDay(bytes) {
     const entry = races.get(id);
     if (r.type === 'RA') {
       entry.cancelled = r.kind === '9' || r.kind === '0';
+      const titled = r.name(573, 20) ?? r.name(33, 60);
+      const [age, level] = [r.text(617, 2), CLASSES[r.text(635, 3)] ?? ''];
       entry.info = {
-        name: r.name(573, 20) ?? r.name(33, 60) ?? (`${AGES[r.text(617, 2)] ?? ''}${CLASSES[r.text(635, 3)] ?? ''}` || null),
+        name: titled ?? (`${AGES[age] ?? ''}${level}` || null),
+        short: r.name(593, 12) ?? titled ?? (`${SHORT_AGES[age] ?? ''}${level}` || null), // 6 文字までの短い名前
         grade: GRADES[r.text(615, 1)] ?? null,
         start: clock(r.text(874, 4)),
         course: course(+r.text(706, 2), +r.text(698, 4)),

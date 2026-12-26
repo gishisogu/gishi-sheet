@@ -75,10 +75,31 @@ export function nextRace(races, cards, now = Date.now()) {
   return list.find((r) => !isOver(r, cards, now)) ?? list.at(-1) ?? null;
 }
 
-/** 裏で次に調べるレース。due はレースごとの「次に調べてよい時刻」で、待たせている順に選ぶ。まだ調べていないレースが先。 */
+/** 発走順で step だけ前後のレース。端なら null。race が一覧に無くても(日付が変わったあとの前日のレースなど)、時刻の順で決める。 */
+export function neighbor(races, cards, race, step) {
+  const list = inOrder([...races.filter((r) => !sameRace(r, race)), race], cards);
+  return list[list.indexOf(race) + step] ?? null;
+}
+
+/** その日のレースがすべて終わったか。レースが 1 つも分からない日は、まだとみなす。 */
+export function isDone(date, races, cards, now = Date.now()) {
+  const mine = races.filter((r) => r.date === date);
+  return mine.length > 0 && mine.every((r) => isOver(r, cards, now));
+}
+
+/** 1 日分のレース表。列は競馬場、行はレース番号で、無いところは null。 */
+export function raceTable(races, date) {
+  const mine = races.filter((r) => r.date === date);
+  const each = (key) => [...new Set(mine.map((r) => r[key]))].sort((a, b) => a - b);
+  const tracks = each('track');
+  return { tracks, rows: each('number').map((number) => tracks.map((track) => mine.find((r) => r.track === track && r.number === number) ?? null)) };
+}
+
+/** 裏で次に調べるレース。due はレースごとの「次に調べてよい時刻」。発走が近いレース、まだ調べていないレース、待たせているレースの順に選ぶ。 */
 export function nextToScan(races, due, cards, now = Date.now()) {
   const at = (r) => due.get(raceId(r)) ?? 0;
-  return races.filter((r) => at(r) <= now && !isOver(r, cards, now)).sort((a, b) => at(a) - at(b))[0] ?? null;
+  const near = (r) => Number(scanDelay(r, cards, now) < 300_000);
+  return races.filter((r) => at(r) <= now && !isOver(r, cards, now)).sort((a, b) => near(b) - near(a) || at(a) - at(b))[0] ?? null;
 }
 /** 裏で調べ直す間隔。発走 30 分前からは 1 分、買い目を決める直前は 20 秒、それまでは 5 分(JRA-VAN 側の更新が 7〜12 分ごとなので十分)。 */
 export function scanDelay(race, cards, now = Date.now()) {
@@ -206,7 +227,7 @@ export function noticesOf(state, now = Date.now()) {
     add(false, `JRA-VAN から届いているオッズが ${minutesLate(state, now)}分前のものです。買う前に JRA の画面でも確かめてください。`);
   }
   if (race && isOver(race, cards, now)) {
-    const next = nextRace(races.filter((r) => r.date === race.date), cards, now);
+    const next = nextRace(races, cards, now);
     const cancelled = cards[raceId(race)]?.cancelled;
     add(cancelled, `${raceLabel(race)}は${cancelled ? '中止になりました' : '発走しました'}。`, next && !isOver(next, cards, now) ? 'next' : null);
   }

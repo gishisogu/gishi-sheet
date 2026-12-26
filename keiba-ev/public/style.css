@@ -5,6 +5,8 @@
   --board-ink: #f1f6f3;
   --board-dim: #a9bbb1;
   --board-line: #2f443a;
+  --board-cell: #203229;
+  --board-go: #6bdb9f;
   --led: #ffd24a;
   --paper: #f5f7f5;
   --card: #ffffff;
@@ -52,7 +54,7 @@ body {
   padding-bottom: calc(56px + env(safe-area-inset-bottom));
 }
 button, input, select, textarea { font: inherit; color: inherit; }
-button { cursor: pointer; }
+button { cursor: pointer; touch-action: manipulation; } /* 続けて押しても、画面が拡大しないように */
 :focus-visible { outline: 3px solid #4b8df8; outline-offset: 2px; }
 h2 { font-size: 17px; line-height: 1.4; margin: 0 0 8px; }
 p { margin: 0; }
@@ -67,21 +69,26 @@ a { color: inherit; }
   color: var(--board-ink);
   padding: calc(8px + env(safe-area-inset-top)) max(var(--pad), env(safe-area-inset-right)) 8px max(var(--pad), env(safe-area-inset-left));
 }
-.board-race, .board-odds { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.board-odds { margin-top: 6px; }
-.race {
-  flex: none;
-  min-height: 36px;
-  padding: 0 28px 0 12px;
-  border: 1px solid var(--board-line);
-  border-radius: 6px;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a9bbb1' stroke-width='1.6'/%3E%3C/svg%3E") right 10px center / 10px 6px no-repeat;
-  color: var(--board-ink);
-  font-size: 17px;
-  font-weight: 700;
+.board-race { display: flex; gap: 6px; min-width: 0; }
+.board-odds { display: flex; align-items: center; gap: 10px; min-width: 0; margin-top: 6px; }
+.step, .choose { min-height: 48px; border: 1px solid var(--board-line); border-radius: 8px; background: none; color: var(--board-ink); }
+.step { flex: none; display: grid; place-content: center; justify-items: center; gap: 3px; width: 54px; padding: 0; }
+.step svg { width: 9px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.step span { font-size: 11px; line-height: 1.2; color: var(--board-dim); white-space: nowrap; }
+.step span:empty { display: none; }
+.step:disabled { opacity: 0.35; }
+.choose {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 30px 4px 12px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a9bbb1' stroke-width='1.6'/%3E%3C/svg%3E") right 11px center / 12px 7px no-repeat;
+  line-height: 1.35;
+  text-align: left;
 }
-.start { flex: none; font-size: 12px; color: var(--board-dim); }
-.race-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--board-dim); }
+.which { display: flex; align-items: baseline; gap: 8px; }
+.which b { flex: none; font-size: 17px; }
+.start { display: block; font-size: 12px; color: var(--board-dim); }
+.race-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--board-dim); }
 .lamp { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--board-dim); }
 .lamp[data-state="live"] { background: #45d483; }
 .lamp[data-state="loading"] { background: #45d483; animation: blink 0.8s infinite alternate; }
@@ -124,17 +131,16 @@ body[data-view="prediction"] #prediction, body[data-view="record"] #record, body
   border-top: 1px solid var(--line);
   padding-bottom: env(safe-area-inset-bottom);
 }
-.tabs button { min-height: 52px; border: 0; border-top: 3px solid transparent; background: none; color: var(--dim); font-size: 14px; }
+.tabs button { min-height: 52px; padding: 0; border: 0; border-top: 3px solid transparent; background: none; color: var(--dim); font-size: 14px; white-space: nowrap; }
 .tabs button[aria-current="page"] { color: var(--ink); font-weight: 700; border-top-color: var(--go); }
 
 .chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px var(--pad) 10px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chip { flex: none; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); font-size: 14px; white-space: nowrap; }
-.chip small { margin-left: 5px; font-size: 12px; color: var(--dim); }
 .chip b { margin-left: 5px; color: var(--go); }
 .chip b.zero { color: var(--dim); font-weight: 400; }
 .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
-.chip[aria-pressed="true"] :is(b, small) { color: inherit; }
+.chip[aria-pressed="true"] b { color: inherit; }
 .filters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 var(--pad) 12px; }
 .filters label { font-size: 12px; color: var(--dim); min-width: 0; }
 select, input, textarea {
@@ -259,6 +265,8 @@ a.button { display: inline-flex; align-items: center; text-decoration: none; }
 .switch { display: flex; margin: 0 var(--pad) 12px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--card); }
 .switch button { flex: 1; min-height: 38px; border: 0; background: none; font-size: 14px; }
 .switch button[aria-pressed="true"] { background: var(--ink); color: var(--paper); font-weight: 700; }
+.scopes b { margin-left: 6px; color: var(--go); }
+.scopes [aria-pressed="true"] b { color: inherit; }
 .scroll { overflow-x: auto; background: var(--card); border-block: 1px solid var(--line); }
 .runners { width: 100%; border-collapse: collapse; }
 .runners th, .runners td { padding: 6px 4px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
@@ -356,26 +364,58 @@ details[open] summary { margin-bottom: 14px; }
 .results b:last-child { font-weight: 400; color: var(--dim); }
 .results .won b:last-child { font-weight: 700; color: var(--go); }
 
-/* ---- レース選択 ---- */
-dialog { width: min(480px, calc(100vw - 24px)); max-height: 85vh; padding: 0 16px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); }
+/* ---- レース選択。上のオッズ板の続きなので、同じ色にする ---- */
+.days { flex: 1; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.days h2, .days button { margin: 0; font-size: 15px; font-weight: 400; line-height: 1.3; white-space: nowrap; }
+.days b { margin-right: 6px; }
+.days button { min-height: 40px; padding: 0 12px; border: 1px solid var(--board-line); border-radius: 8px; background: none; color: var(--board-dim); }
+.days button[aria-pressed="true"] { border-color: var(--board-dim); color: var(--board-ink); }
+.races-body > p { padding: 8px 0; font-size: 13px; color: var(--board-dim); }
+.races-body > p:empty { display: none; }
+.races { display: grid; grid-template-columns: repeat(var(--tracks), minmax(0, 1fr)); grid-template-rows: 22px; grid-auto-rows: var(--row); gap: 4px; }
+.races:empty { display: none; }
+.races h3 { margin: 0; font-size: 14px; line-height: 22px; text-align: center; }
+.cell { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-content: center; align-items: baseline; min-width: 0; padding: 0 7px; border: 0; border-radius: 6px; background: var(--board-cell); color: var(--board-ink); font-size: 13px; line-height: 1.25; text-align: left; }
+.cell > b { font-size: 15px; }
+.cell .at { margin-left: 5px; }
+.cell .buy { justify-self: end; margin-left: 5px; font-size: 12px; font-weight: 700; line-height: 1; color: var(--board-go); white-space: nowrap; }
+.cell .buy:empty { display: none; }
+.cell small { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--board-dim); }
+.cell em { margin-right: 5px; padding: 0 3px; border-radius: 3px; background: var(--led); color: #14231c; font-style: normal; font-weight: 700; }
+.dense .cell { grid-template-columns: auto minmax(0, 1fr) auto; } /* 3 場の日は幅が狭いので、★などを 2 行目に出す */
+.dense .at { grid-column: 2 / -1; }
+.dense small { grid-area: 2 / 1 / auto / 3; }
+.dense .buy { grid-area: 2 / 3; }
+.cell.over { background: none; box-shadow: inset 0 0 0 1px var(--board-line); color: var(--board-dim); }
+.cell[aria-pressed="true"] { background: var(--board-ink); color: #14231c; }
+.cell[aria-pressed="true"] :is(small, .buy) { color: inherit; }
+@media (hover: hover) { .cell:hover:not([aria-pressed="true"]) { box-shadow: inset 0 0 0 1px var(--board-dim); } }
+
+dialog {
+  --row: clamp(34px, calc((100dvh - 148px - env(safe-area-inset-bottom)) / 12), 46px); /* 12 レースが 1 画面に収まる高さ */
+  width: min(560px, 100%);
+  max-width: none;
+  max-height: calc(100dvh - 8px);
+  margin: auto auto 0;
+  padding: 0 12px calc(12px + env(safe-area-inset-bottom));
+  overscroll-behavior: contain;
+  scroll-padding-top: 60px;
+  border: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--board);
+  color: var(--board-ink);
+}
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
-.picker-head { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; padding: 12px 0 10px; background: var(--card); }
-.picker-head h2 { margin: 0; }
-.meeting { padding: 10px 0; border-top: 1px solid var(--line); }
-.meeting h3 { margin: 0 0 6px; font-size: 14px; }
-.race-row { display: grid; grid-template-columns: 34px 44px minmax(0, 1fr) auto; align-items: center; gap: 6px; width: 100%; min-height: 42px; padding: 0 10px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 14px; }
-.race-row + .race-row { border-top: 1px solid var(--line); }
-.race-row .num { font-weight: 700; }
-.race-row .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.race-row small { font-size: 13px; color: var(--dim); }
-.race-row b { color: var(--go); }
-.race-row.over { opacity: 0.5; }
-.race-row[aria-pressed="true"] { background: var(--ink); color: var(--paper); opacity: 1; }
-.race-row[aria-pressed="true"] :is(small, b) { color: inherit; }
+:root:has(dialog[open]) { overflow: hidden; } /* 表を動かしたとき、後ろの画面が動かないように */
+.picker-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 10px 0 6px; background: var(--board); }
+.close { flex: none; min-height: 40px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--board-cell); font-size: 14px; }
+.rail { display: none; }
 
 /* ---- 狭い画面(iPhone mini / SE など) ---- */
 @media (max-width: 389px) {
   :root { --pad: 12px; }
+  .choose { padding: 3px 26px 4px 9px; }
+  .days b { display: block; margin: 0; }
   .bets .n { min-width: 23px; height: 23px; font-size: 13px; }
   .type { width: 40px; }
   .bets th:nth-child(2) { width: 70px; }
@@ -389,21 +429,48 @@ dialog::backdrop { background: rgb(0 0 0 / 0.5); }
   .bets th:nth-child(3), .bets tr.bet td:nth-child(3) { display: none; } /* 的中率は行を開くと見られる */
 }
 
-/* ---- 広い画面: 買い目を左に出したまま、右でオッズ・予想・設定を切り替える ---- */
-@media (min-width: 1000px) {
+/* ---- 幅 740px から: 左にレース表をいつも出しておく(パソコンの画面の半分に置いた窓でも) ---- */
+@media (min-width: 740px) and (min-height: 480px) {
+  :root { --rail: clamp(292px, 22vw, 340px); }
+  body { padding-left: var(--rail); }
+  .rail {
+    --row: clamp(34px, calc((100vh - 132px) / 12), 52px);
+    position: fixed;
+    inset: 0 auto 0 0;
+    display: block;
+    width: var(--rail);
+    padding: 7px 10px 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-right: 1px solid var(--board-line);
+    background: var(--board);
+    color: var(--board-ink);
+  }
+  .rail .days { align-items: center; min-height: 40px; margin-bottom: 4px; }
+  .rail .days button { flex: 1; padding: 0 4px; font-size: 14px; }
+  .choose { padding: 3px 8px 4px; border-color: transparent; background: none; cursor: default; }
+  .tabs { left: var(--rail); }
+}
+
+/* ---- 幅 1160px から: 買い目も出したまま、右でオッズ・予想・設定を切り替える ---- */
+@media (min-width: 1160px) {
   body { padding-bottom: 0; }
-  .board { display: flex; flex-wrap: wrap; column-gap: 28px; }
-  .board-race { max-width: 340px; }
-  .board-odds { margin: 0; }
-  .strip { flex: 0 0 calc(100% + 2 * var(--pad)); min-width: 0; }
-  .tabs { inset: 0 0 auto auto; grid-template-columns: repeat(4, 100px); background: none; border: 0; z-index: 11; padding: 0; }
+  .board { display: grid; grid-template-columns: minmax(0, 340px) auto 1fr; column-gap: 20px; }
+  .board-odds { margin: 0 304px 0 0; } /* 右上のタブの分を空けておく */
+  .step, .choose { min-height: 38px; }
+  .step { gap: 1px; width: 50px; }
+  .step svg { height: 12px; }
+  .choose { padding-block: 0; line-height: 1.25; }
+  .strip { grid-column: 1 / -1; }
+  .tabs { inset: 0 0 auto auto; grid-template-columns: repeat(4, 76px); background: none; border: 0; z-index: 11; padding: 0; }
   .tabs button { color: var(--board-dim); min-height: 52px; border-top: 0; border-bottom: 3px solid transparent; }
   .tabs button[data-view="bets"] { display: none; }
   .tabs button[aria-current="page"] { color: var(--board-ink); border-bottom-color: var(--led); }
-  main { display: grid; grid-template-columns: minmax(520px, 5fr) minmax(480px, 6fr); align-items: start; }
+  main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); align-items: start; }
   #bets { display: block; border-right: 1px solid var(--line); }
   #odds, #prediction, #record, #settings { grid-column: 2; grid-row: 1; }
   .names { display: inline; }
   .runners .who span:last-child { max-width: none; font-size: 14px; }
   .to-bets { display: none; }
 }
+@media (min-width: 1160px) and (max-width: 1339px) { .next { display: none; } } /* 置く場所が無い */

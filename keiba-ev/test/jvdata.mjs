@@ -31,10 +31,11 @@ function blank(type, race, kind) {
 }
 
 /** 出馬表(RA と SE)。 */
-export function dayRecords(race, { name = 'テスト記念', grade = ' ', start = '1545', distance = 2000, track = 17, age = 11, cls = 703, names, scratched = [], kind = '2', count = names.length } = {}) {
+export function dayRecords(race, { name = 'テスト記念', short = '', grade = ' ', start = '1545', distance = 2000, track = 17, age = 11, cls = 703, names, scratched = [], kind = '2', count = names.length } = {}) {
   const ra = blank('RA', race, kind);
   ra.put(33, name, 60);
   ra.put(573, name, 20);
+  ra.put(593, short, 12);
   ra.put(615, grade);
   ra.put(617, pad(age));
   ra.put(635, pad(cls, 3));

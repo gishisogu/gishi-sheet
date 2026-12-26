@@ -23,7 +23,8 @@ const options = { skip: engine ? false : 'Playwright がありません', timeou
 const TODAY = '20261226';
 const NOW = Date.UTC(2026, 11, 26, 6, 0); // 日本時間 12/26 15:00
 const STARTS = { 9: '14:20', 10: '14:55', 11: '15:30', 12: '16:10' };
-const race = (track, number) => ({ date: TODAY, track, number });
+const TOMORROW = '20261227';
+const race = (track, number, date = TODAY) => ({ date, track, number });
 const ID = raceId(race(6, 11)); // 主に見るレース: 中山11R(15:45 発走)
 const clockOf = ({ track, number }) => (track === 6 && number === 11 ? '15:45' : STARTS[number]);
 
@@ -72,6 +73,7 @@ const site = {
   status: {},
   day: (date) => {
     if (site.fail) return site.fail;
+    if (site.full) return [TODAY, TOMORROW].includes(date) ? fullDay(date, site.full) : NOT_YET;
     if (date !== TODAY) return NOT_YET;
     const results = Object.entries(site.results).map(([id, paid]) => payoutRecord(parseRaceId(id), paid));
     return Buffer.concat([...results, ...[6, 9].flatMap((track) => Object.keys(STARTS).map((n) => {
@@ -86,10 +88,17 @@ const site = {
     const mine = id === ID;
     return oddsRecords(parseRaceId(id), marketOf(parseRaceId(id), mine ? site.shift : 0).odds, { time: `1226${site.time}`, ...(mine && { kind: site.kind, scratched: site.scratched, only: site.only }) });
   },
-  page: (url) => site.down ?? pages.get(url) ?? problem(502, 'http', 'ページを読めません(HTTP 404)。'),
+  page: async (url) => (await site.hold, site.down) ?? pages.get(url) ?? problem(502, 'http', 'ページを読めません(HTTP 404)。'),
   past: (from) => (PAST[from] ? settledRecords(PAST[from], { names: LETTERS.split(''), odds: market.odds, paid: { win: { 2: 3.2 }, place: { 2: 1.9 }, exacta: { '2-4': 12 } } }) : NOT_YET),
   trend: (id) => trendRecords(parseRaceId(id), [['1539', market.odds], ['1541', { ...market.odds, place: { ...market.odds.place, 2: market.odds.place[2].map((x) => x * 1.4) } }]]),
 };
+/** 3 場 12 レースの、本物と同じ大きさの開催日。 */
+const minutesOf = (track, number) => 10 * 60 + (number - 1) * 32 + (track - 6) * 5;
+const startAt = ({ track, number }) => [minutesOf(track, number) / 60 | 0, minutesOf(track, number) % 60].map((x) => String(x).padStart(2, '0')).join(':');
+const fullDay = (date, tracks) => Buffer.concat(tracks.flatMap((track) => Array.from({ length: 12 }, (_, i) => {
+  const r = race(track, i + 1, date);
+  return dayRecords(r, { name: r.number > 8 ? `テスト${r.number}Ｒ` : '', start: startAt(r).replace(':', ''), names: LETTERS.split('').map((_, n) => nameOf(r, n)) });
+})));
 /** 過去のデータとして届くレース。10 月の 2 週と、買い方を決めたあとの 1 週。 */
 const PAST = Object.fromEntries([['20261005', '20261004'], ['20260928', '20260927'], ['20261221', '20261220']].map(([from, date]) => [from, { ...race(6, 11), date }]));
 const market = makeMarket(field);
@@ -110,6 +119,7 @@ async function pass(seconds) {
     for (let n = 0; waiting.size && n < 500; n++) await new Promise((resolve) => { setTimeout(resolve, 3); });
   }
 }
+const PC = { width: 1280, height: 640 };
 async function open({ viewport = { width: 390, height: 700 }, at = NOW } = {}) {
   await page?.context().close(); // 前のテストの画面が裏で動き続けないように
   errors = [];
@@ -125,12 +135,16 @@ async function open({ viewport = { width: 390, height: 700 }, at = NOW } = {}) {
   await page.clock.install({ time: at });
   await page.goto(pc.url);
 }
+/** 上のレース名を押し、出てきた表からレースを選ぶ。 */
+async function choose(id) {
+  await page.click('#choose');
+  await page.click(`#picker [data-race="${id}"]`);
+}
 /** 開いて、中山11R を選ぶところまで。 */
 async function openRace() {
   await open();
   await until('#race', '\\d+R');
-  await page.click('#race');
-  await page.click(`#picker [data-race="${ID}"]`);
+  await choose(ID);
   await until('#race', '中山11R');
   await until('#next', '次の更新|自動更新は終了'); // 選んだ直後の取り直しが終わるまで
 }
@@ -141,7 +155,7 @@ before(async () => {
 });
 beforeEach(() => {
   Object.assign(site.status, { version: '3', local: true, lan: ['http://192.168.1.23:8787'], away: [] });
-  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, study: null, allow: null, results: {}, plain: false, jump: null, star: {}, requests: [] });
+  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, study: null, allow: null, results: {}, plain: false, jump: null, star: {}, full: null, hold: null, requests: [] });
   errors = [];
 });
 after(async () => {
@@ -185,8 +199,13 @@ test('ほかのレースも裏で調べ、全レースの買い目を 1 つの�
   const total = points(wants.flat());
   const grades = left.map((r) => planned(r).grade);
   assert.ok(grades[1] === 6 && grades.every((g, i) => i === 1 || g === 1), String(grades));
-  assert.deepEqual(await page.locator('[aria-label=レース] .chip').allTextContents(),
-    [`全レース最高は設定${grades[1]}`, ...['阪神11R15:30', '中山11R15:45', '中山12R16:10', '阪神12R16:10'].map((label, i) => `${label}設定${grades[i]}`)]);
+  assert.deepEqual(await page.locator('[aria-label=見る範囲] button').allInnerTexts(), ['阪神11R', '全レース設定6']);
+  await page.click('#choose');
+  assert.deepEqual(await page.locator('#picker .cell').evaluateAll((cells) => cells.map((x) => x.getAttribute('aria-label'))), [
+    '中山9R(14:20発走) テスト9Ｒ 発走済み', '阪神9R(14:20発走) テスト9Ｒ 発走済み', '中山10R(14:55発走) テスト10Ｒ 発走済み', '阪神10R(14:55発走) テスト10Ｒ 発走済み',
+    '中山11R(15:45発走) テスト11Ｒ 設定6', '阪神11R(15:30発走) テスト11Ｒ 次に発走', '中山12R(16:10発走) テスト12Ｒ', '阪神12R(16:10発走) テスト12Ｒ',
+  ]);
+  await page.click('text=閉じる');
   await page.click('text=全レース');
   assert.equal(await text('#bets .summary'), `これから発走する4レースの全21,496点を計算し、条件に合うのは ${total}点(オッズは 14:59 時点)`);
   await page.selectOption('.filters select >> nth=2', 'ev');
@@ -248,8 +267,7 @@ test('設定判別: 全レースを推定回収率の順に並べ、発走 6 分
   await page.reload();
   await show('record');
   await until('#record', back);
-  await page.click('#race');
-  await page.click(`#picker [data-race="${ID}"]`);
+  await choose(ID);
   await show('bets');
   await until('.plan', `的中しました\\(枠連 ${won.key}\\)。${back}戻りました`);
   assert.equal(await page.locator('.picks li.won').count(), 1);
@@ -271,7 +289,7 @@ test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分
   const record = () => page.evaluate((id) => JSON.parse(localStorage['keiba-ev-live'] ?? '{}')[id], ID);
 
   await open({ at: NOW + 20 * minute }); // 15:20。阪神11R(15:30 発走)を見ている
-  await until('[aria-label=レース]', '★1');
+  await until('[aria-label=見る範囲]', '★1');
   assert.equal(await text('#race'), '阪神11R');
   assert.match(await text('.live h2'), /^見送り\s*直前モデル$/);
   await page.click('text=全レース');
@@ -291,7 +309,7 @@ test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分
   assert.deepEqual(await shown(), [['複勝', [b], '3,000円']], '控えめなら馬単は買わない');
   await page.selectOption('.live .money select', 'normal');
 
-  await page.click('[aria-label=レース] >> text=阪神11R');
+  await choose(raceId(race(9, 11)));
   await page.clock.fastForward(16 * minute); // 15:36
   await pass(30);
   await until('#alerts .good', '★ 中山11R\\(15:45発走\\)に買い目があります');
@@ -330,8 +348,7 @@ test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分
   await until('.stars', `決めたとき平均${rateText(kept.slips[0].ev)}、締め切り後の最終オッズでは平均${ev(modelNow())}`);
   await page.reload();
   await until('#race', '\\d+R');
-  await page.click('#race');
-  await page.click(`#picker [data-race="${ID}"]`);
+  await choose(ID);
   await until('.live', `7,500円賭けて、${back.toLocaleString('ja-JP')}円戻りました`);
   assert.equal(await page.locator('.live .picks li.won').count(), 2);
   assert.equal(await page.inputValue('.live .money input'), (300_000 + back - 7500).toLocaleString('ja-JP'), '増えた資金から次の金額を出す');
@@ -358,7 +375,7 @@ test('決めたあとで除外の馬が出たら、間に合ううちは買い�
   assert.deepEqual([kept.out, kept.grade, kept.picks.map((x) => x.key)], [1, 6, want.picks.map((x) => x.key)]);
   await page.click('text=全レース');
   assert.match(await text('.plan'), /対象外\(枠連の発売が無い・障害\): 阪神12R$/);
-  await page.click('[aria-label=レース] >> text=阪神12R');
+  await choose(raceId(race(9, 12)));
   assert.match(await text('.plan'), /障害レースは、過去の成績が悪かったので判別の対象外/);
   assert.deepEqual(errors, []);
 });
@@ -386,17 +403,19 @@ test('パソコンでは、ほかの画面を見ている間も全レースの�
 });
 
 test('裏で調べているレースの更新が失敗し続けたら、古いオッズの買い目は一覧から外す', options, async () => {
-  await openRace();
+  const all = () => page.locator('[aria-label=見る範囲] button').nth(1).innerText();
+  await open();
   await until('#bets .summary', '条件に合うのは');
   await pass(10);
   await page.click('text=全レース');
   assert.match(await text('#bets .summary'), /これから発走する4レース/);
-  site.broken = [raceId(race(6, 12))];
+  assert.equal(await all(), '全レース設定6');
+  site.broken = [ID];
   await pass(300);
   assert.match(await text('#bets .summary'), /これから発走する4レース/, '少しの間は、時刻を添えて残す');
   await pass(350);
   assert.match(await text('#bets .summary'), /これから発走する3レース/);
-  assert.match(await page.locator('[aria-label=レース] .chip', { hasText: '中山12R' }).innerText(), /…/);
+  assert.equal(await all(), '全レース');
   site.broken = null;
   await pass(90);
   assert.match(await text('#bets .summary'), /これから発走する4レース/);
@@ -511,8 +530,7 @@ test('発売前のレースと、予想の無いレース', options, async () =>
   site.closed = [raceId(race(6, 12))];
   await open();
   await until('#bets .summary', '全5,374点');
-  await page.click('#race');
-  await page.click(`#picker [data-race="${site.closed[0]}"]`);
+  await choose(site.closed[0]);
   await until('#odds-time', '発売前');
   assert.match(await text('#bets .empty'), /まだオッズが出ていません/);
   await show('prediction');
@@ -618,8 +636,10 @@ test('スマホ・小さいスマホ・パソコンの幅で横にはみ出さ�
   await until('#bets .summary', '全5,374点');
   await pass(10);
   await page.click('text=全レース');
-  for (const width of [320, 375, 430, 1000, 1440]) {
+  for (const width of [320, 375, 430, 740, 1000, 1160, 1280, 1440]) {
     await page.setViewportSize({ width, height: 800 });
+    const [end, start] = await page.evaluate(() => [document.querySelector('#refresh').getBoundingClientRect().right, document.querySelector('#tabs').getBoundingClientRect()]);
+    assert.ok(start.top > 400 || end <= start.left, `${width}px: 上の行がタブと重なる`);
     for (const view of ['bets', 'odds', 'prediction', 'record', 'settings']) {
       const tab = page.locator(`#tabs [data-view=${view}]`);
       if (!await tab.isVisible()) continue;
@@ -628,6 +648,167 @@ test('スマホ・小さいスマホ・パソコンの幅で横にはみ出さ�
       assert.ok(content <= screen, `${width}px の ${view}: ${content}px`);
     }
   }
+  assert.deepEqual(errors, []);
+});
+
+/** その日の全レースが、スクロールせずに見えているか。 */
+const allVisible = (box) => page.locator(box).evaluate((el) => el.scrollHeight <= el.clientHeight && [...el.querySelectorAll('.cell')].every((x) => {
+  const { left, right, top, bottom, height } = x.getBoundingClientRect();
+  return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight && height >= 34;
+}));
+
+test('iPhone でレースを選ぶ: 1 日分が 1 画面に収まり、1 回で選べる。矢印で前後のレースへ', options, async () => {
+  site.full = [6, 7, 9];
+  await open({ viewport: { width: 393, height: 660 }, at: NOW - 50 * 60_000 }); // 14:10
+  await until('#odds-time', '時点');
+  assert.equal(await text('#race'), '中山9R', '次に発走する 14:16 のレース');
+  await page.click('#choose');
+  assert.equal(await page.locator('#picker .cell').count(), 36);
+  assert.ok(await allVisible('#picker'));
+  assert.deepEqual(await page.locator('#picker h3').allInnerTexts(), ['中山', '中京', '阪神']);
+  assert.equal(await page.locator('#picker .cell[aria-pressed=true]').getAttribute('data-race'), raceId(race(6, 9)));
+  assert.match(await page.locator('#picker .cell[aria-pressed=true]').innerText(), /^9R\s*14:16\s*次/);
+
+  await until('#picker .days', 'あす');
+  await page.click('#picker >> text=あす');
+  assert.ok(await allVisible('#picker'));
+  const reads = () => site.requests.filter((x) => x.includes('/api/page')).length;
+  const before = reads();
+  await page.click(`#picker [data-race="${raceId(race(9, 11, TOMORROW))}"]`);
+  assert.equal(await page.locator('#picker').isVisible(), false);
+  assert.equal(await text('#race'), '阪神11R');
+  assert.equal(await text('#race-name'), '12/27(日) テスト11Ｒ');
+  await until('#bets .empty', '阪神11Rの予想がまだありません');
+  assert.equal(reads(), before + 1, 'あすの予想を探す');
+  assert.equal(await text('#race'), '阪神11R', '予想が見つからなくても、選んだレースのまま');
+
+  // 矢印は発走順。どこへ移るかが書いてある
+  assert.deepEqual([await text('#earlier'), await text('#later')], ['中京11R', '中山12R']);
+  await page.click('#later');
+  assert.equal(await text('#race'), '中山12R');
+  await page.click('#earlier');
+  await page.click('#earlier');
+  assert.equal(await text('#race'), '中京11R');
+  await pass(2);
+  assert.equal(asked(raceId(race(7, 11, TOMORROW))), 1, '続けて押している間は、最後のレースだけを取りに行く');
+
+  // オッズの出ない画面で選んだら、買い目へ移る
+  await show('record');
+  await choose(raceId(race(9, 11, TOMORROW)));
+  assert.equal(await page.evaluate(() => document.body.dataset.view), 'bets');
+  await show('odds');
+  await page.click('#later');
+  assert.equal(await page.evaluate(() => document.body.dataset.view), 'odds', 'オッズを見比べている間は、そのまま');
+  assert.deepEqual(errors, []);
+});
+
+test('パソコンでレースを選ぶ: 左の表にいつも出ていて、1 回押すだけ。窓を画面の半分にしても使える', options, async () => {
+  site.full = [6, 7, 9];
+  let release;
+  site.hold = new Promise((resolve) => { release = resolve; });
+  const cell = (r) => page.locator(`#rail [data-race="${raceId(r)}"]`);
+  await open({ viewport: PC, at: NOW - 50 * 60_000 });
+  await until('#odds-time', '時点');
+  assert.equal(await text('#race'), '中山9R');
+  await cell(race(7, 10)).click(); // 予想を読んでいる間に、予想の無い競馬場のレースを選ぶ
+  await until('#bets .empty', '中京10Rの予想を探しています');
+  release();
+  await until('#bets .empty', '中京10Rの予想がまだありません');
+  assert.equal(await text('#race'), '中京10R', '予想を読み終えても、選んだレースのまま');
+  await pass(3);
+  assert.ok(await allVisible('#rail'));
+  assert.equal(await page.locator('#choose').isDisabled(), true);
+  await cell(race(9, 12)).evaluate((el) => { el.mine = true; });
+  await cell(race(9, 12)).click();
+  assert.equal(await text('#race'), '阪神12R');
+  assert.deepEqual([await cell(race(9, 12)).getAttribute('aria-pressed'), await cell(race(7, 10)).getAttribute('aria-pressed')], ['true', 'false']);
+  await until('#bets .summary', '全5,374点');
+  await pass(40);
+  assert.equal(await cell(race(9, 12)).evaluate((el) => el.mine), true, 'オッズが届いても、ボタンは作り直さない');
+  await page.click('#rail >> text=あす');
+  await cell(race(7, 1, TOMORROW)).click();
+  assert.equal(await text('#race-name'), '12/27(日) 2歳未勝利');
+  for (const viewport of [{ width: 752, height: 700 }, { width: 952, height: 900 }, { width: 1536, height: 730 }]) {
+    await page.setViewportSize(viewport);
+    assert.ok(await allVisible('#rail'), JSON.stringify(viewport));
+  }
+  await page.setViewportSize({ width: 700, height: 700 });
+  assert.equal(await page.locator('#rail').isVisible(), false);
+  await choose(raceId(race(6, 1, TOMORROW)));
+  assert.equal(await text('#race'), '中山1R');
+  assert.deepEqual(errors, []);
+});
+
+test('きょうのレースが終わっていれば、あすのレースから始める', options, async () => {
+  site.full = [6, 9];
+  await open({ at: NOW + 8.5 * 3600_000 }); // 23:30
+  await until('#race', '\\d+R');
+  assert.deepEqual([await text('#race'), await text('#race-name')], ['中山1R', '12/27(日) 2歳未勝利']);
+  await page.click('#choose');
+  assert.equal(await page.locator('#picker .days [aria-pressed=true]').innerText(), 'あす12/27(日)');
+  await page.click('#picker >> text=きょう');
+  assert.match(await page.locator(`#picker [data-race="${raceId(race(9, 12))}"]`).getAttribute('aria-label'), /発走済み$/);
+  await page.click(`#picker [data-race="${raceId(race(9, 12))}"]`);
+  await until('#alerts', '阪神12Rは発走しました');
+  await page.click('#alerts >> text=次の12/27(日) 中山1R(10:00発走)を見る');
+  assert.equal(await text('#race'), '中山1R');
+  assert.deepEqual(errors, []);
+});
+
+test('あすのレースを見ている間も、きょうの買い目を記録する。日付が変わったら、その日の予想を 1 度だけ探す', options, async () => {
+  site.full = [6, 7, 9];
+  const kept = () => page.evaluate(() => Object.keys(JSON.parse(localStorage['keiba-ev-records'] ?? '{}')).sort());
+  const reads = () => site.requests.filter((x) => x.includes('/api/page')).length;
+  await open({ at: NOW + 50 * 60_000 }); // 15:50。きょうの残りは 15:52・15:57・16:07 の 3 レース
+  await until('#bets .summary', '条件に合うのは');
+  await pass(3);
+  await page.click('#choose');
+  await page.click('#picker >> text=あす');
+  await page.click(`#picker [data-race="${raceId(race(6, 1, TOMORROW))}"]`);
+  await pass(12 * 60);
+  assert.deepEqual(await kept(), [race(6, 12), race(7, 12), race(9, 12)].map(raceId));
+  assert.equal(await text('#race'), '中山1R');
+  const before = reads();
+  const overnight = async () => { // 0 時を過ぎてから 40 分ほど
+    await page.clock.fastForward(8.2 * 3600_000);
+    for (let i = 0; i < 3; i++) {
+      await pass(5);
+      await page.clock.fastForward(16 * 60_000);
+    }
+    return reads();
+  };
+  assert.equal(await overnight(), before, '前の日のうちに探してあれば、また探しには行かない');
+
+  await open({ at: NOW + 50 * 60_000 }); // きょうのレースを開いたまま、日付が変わる
+  await until('#bets .summary', '条件に合うのは');
+  await pass(3);
+  const first = reads();
+  assert.equal(await overnight(), first + 1);
+  assert.deepEqual(errors, []);
+});
+
+test('押している間にオッズが届いても、押したことになる', options, async () => {
+  await open();
+  await until('#bets .summary', '条件に合うのは');
+  await pass(10);
+  await page.click('text=全レース');
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/odds*', async (route) => { await held; await route.continue(); });
+  const arrived = page.waitForResponse((r) => r.url().includes('/api/odds'));
+  await page.click('#refresh');
+  const target = page.locator('.plan .rank', { hasText: '中山11R' });
+  await target.scrollIntoViewIfNeeded();
+  const { x, y, width, height } = await target.boundingBox();
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await target.evaluate((el) => { el.mine = true; });
+  await page.mouse.down();
+  release();
+  await (await arrived).finished();
+  await page.waitForTimeout(100);
+  assert.equal(await target.evaluate((el) => el.mine), true, '離すまで、ボタンは作り直さない');
+  await page.mouse.up();
+  await until('#race', '中山11R');
   assert.deepEqual(errors, []);
 });
 

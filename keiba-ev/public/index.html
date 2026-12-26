@@ -17,11 +17,16 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
+  <aside class="rail" id="rail" aria-label="レース"></aside>
+
   <header class="board" id="board">
     <div class="board-race">
-      <button type="button" class="race" id="race" aria-haspopup="dialog">レースを選ぶ</button>
-      <span class="race-name" id="race-name"></span>
-      <span class="start" id="start"></span>
+      <button type="button" class="step" id="earlier" aria-label="前のレース"><svg viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2 2 8l6 6"/></svg><span></span></button>
+      <button type="button" class="choose" id="choose" aria-haspopup="dialog">
+        <span class="which"><b id="race">レースを選ぶ</b><span class="race-name" id="race-name"></span></span>
+        <span class="start" id="start"></span>
+      </button>
+      <button type="button" class="step" id="later" aria-label="次のレース"><svg viewBox="0 0 10 16" aria-hidden="true"><path d="m2 2 6 6-6 6"/></svg><span></span></button>
     </div>
     <div class="board-odds">
       <span class="lamp" id="lamp" aria-hidden="true"></span>

@@ -10,7 +10,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 export const problem = (status, code, error, setup = false) => ({ status, body: { error, code, setup } });
 export const NOT_YET = problem(404, '-1', 'データがまだありません。');
 
-/** site は { status, day(date), odds(raceId), page(url), past(from, to), trend(raceId), study(保存した検証の結果), allow(許可を付けたときの返事) }。関数が返すのは中身(Buffer か文字列)か problem()。 */
+/** site は { status, day(date), odds(raceId), page(url), past(from, to), trend(raceId), study(保存した検証の結果), allow(許可を付けたときの返事) }。関数が返すのは中身(Buffer か文字列)か problem()。あとで返すなら Promise。 */
 export async function startMockPc(site) {
   site.requests = [];
   const answers = {
@@ -31,7 +31,7 @@ export async function startMockPc(site) {
       site.requests.push(`${request.method} ${pathname}?${searchParams}`);
       let sent = '';
       for await (const part of request.setEncoding('utf8')) sent += part;
-      const answer = answers[pathname](searchParams, sent);
+      const answer = await answers[pathname](searchParams, sent);
       if (answer?.body) send(answer.status, JSON.stringify(answer.body), 'application/json');
       else {
         response.setHeader('x-source-charset', 'utf-8');

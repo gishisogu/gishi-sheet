@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  dateLabel, dayAfter, direction, isOver, keepLastGood, matchHorses, newlyMatched, nextDelay, nextRace, nextToScan, noticesOf, oddsState,
-  pickBets, scanDelay, starsSoon, startTime, titleOf, todayJst,
+  dateLabel, dayAfter, direction, isDone, isOver, keepLastGood, matchHorses, neighbor, newlyMatched, nextDelay, nextRace, nextToScan, noticesOf,
+  oddsState, pickBets, raceTable, scanDelay, starsSoon, startTime, titleOf, todayJst,
 } from '../public/lib/board.js';
 import { formatDuration, formatEv, formatOdds, formatProb } from '../public/lib/format.js';
 import { raceId } from '../public/lib/race.js';
@@ -52,17 +52,30 @@ test('次に発走するレースを選ぶ。中止と発走済みは飛ばす',
   assert.deepEqual([isOver(race(6, 12), {}, at('16:20')), isOver(race(6, 1), {}, at('11:05'))], [false, true], '発走時刻が分からなければ余裕を見る');
 });
 
-test('裏で調べる順番: まだのレースが先、あとは待たせている順。発走が近いほど短い間隔で調べ直す', () => {
-  const [near, far, done] = [race(9, 11), race(6, 12), race(6, 9)];
-  const cards = Object.fromEntries([card(near, '15:30'), card(far, '16:25'), card(done, '14:35')]);
+test('レースを選ぶ表と、発走順で前後のレース', () => {
+  const [n10, h11, n11, n1] = [race(6, 10), race(9, 11), race(6, 11), race(6, 1, '20261227')];
+  const cards = Object.fromEntries([card(n10, '15:05'), card(h11, '15:30'), card(n11, '15:45'), card(n1, '09:50')]);
+  const races = [n1, n11, h11, n10];
+  assert.deepEqual(raceTable(races, '20261226'), { tracks: [6, 9], rows: [[n10, null], [n11, h11]] }, '列は競馬場、行はレース番号');
+  assert.deepEqual(raceTable(races, '20261228'), { tracks: [], rows: [] });
+  const step = (r, by) => neighbor(races, cards, r, by);
+  assert.deepEqual([step(n10, -1), step(n10, 1), step(h11, 1), step(n11, 1), step(n1, 1)], [null, h11, n11, n1, null], '最後のレースの次は、あすの最初のレース');
+  assert.deepEqual(step(race(9, 12, '20261225'), 1), n10, '日付が変わったあとも、きょうのレースへ進める');
+  assert.deepEqual(['16:00', '15:40'].map((clock) => isDone('20261226', races, cards, at(clock))), [true, false]);
+  assert.equal(isDone('20261228', races, cards, at('16:00')), false, '開催が分からない日は、終わったと言わない');
+});
+
+test('裏で調べる順番: 発走が近いレースが先、次にまだのレース、あとは待たせている順。発走が近いほど短い間隔で調べ直す', () => {
+  const [near, far, last, done] = [race(9, 11), race(6, 12), race(9, 12), race(6, 9)];
+  const cards = Object.fromEntries([card(near, '15:30'), card(far, '16:25'), card(last, '16:30'), card(done, '14:35')]);
   const now = at('15:10');
-  const pick = (due) => nextToScan([done, near, far], new Map(Object.entries(due).map(([id, seconds]) => [id, now + seconds * 1000])), cards, now);
-  const [a, b] = [raceId(near), raceId(far)];
-  assert.deepEqual(pick({}), near, '発走の早い順');
-  assert.deepEqual(pick({ [a]: -500 }), far);
-  assert.deepEqual(pick({ [a]: -10, [b]: -20 }), far);
-  assert.deepEqual(pick({ [a]: -10, [b]: 20 }), near);
-  assert.equal(pick({ [a]: 10, [b]: 20 }), null);
+  const pick = (due) => nextToScan([done, far, last, near], new Map(Object.entries(due).map(([id, seconds]) => [id, now + seconds * 1000])), cards, now);
+  const [a, b, c] = [raceId(near), raceId(far), raceId(last)];
+  assert.deepEqual([pick({}), pick({ [a]: -1, [b]: -500 })], [near, near], '発走 30 分前からは、ほかを待たせてでも先に調べる');
+  assert.deepEqual(pick({ [a]: 10 }), far, 'どちらもまだなら、発走の早い順');
+  assert.deepEqual(pick({ [a]: 10, [b]: -500 }), last);
+  assert.deepEqual(pick({ [a]: 10, [b]: -10, [c]: -20 }), last);
+  assert.equal(pick({ [a]: 10, [b]: 20, [c]: 20 }), null);
   assert.deepEqual([near, far].map((r) => scanDelay(r, cards, now)), [60_000, 300_000]);
   assert.equal(scanDelay(near, cards, at('15:26')), 20_000, '買い目を決める前後は 20 秒ごと');
 });
@@ -96,6 +109,7 @@ test('注意: 古いオッズ、発走後、取得の失敗を黙っていない
   const over = texts('15:50');
   assert.deepEqual([over.length, over[0].action, over[0].text], [1, 'next', '中山11Rは発走しました。']);
   assert.equal(texts('15:50', { races: [r] })[0].action, undefined, '次のレースが無ければ案内しない');
+  assert.equal(texts('15:50', { races: [r, race(6, 1, '20261227')] })[0].action, 'next', 'あすの開催があれば、そこへ案内する');
   const error = Object.assign(new Error('利用キーが設定されていません。'), { setup: true });
   const [failed] = texts('15:21', { error });
   assert.deepEqual([failed.bad, failed.action], [true, 'setup']);

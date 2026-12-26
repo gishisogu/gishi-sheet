@@ -68,7 +68,7 @@ const pages = new Map([[SITE, topPage(posts)], ...posts.map(({ track, name, url 
 })])]);
 
 const site = {
-  status: { local: true, lan: ['http://192.168.1.23:8787'] },
+  status: { local: true, lan: ['http://192.168.1.23:8787'], version: '3' },
   day: (date) => {
     if (site.fail) return site.fail;
     if (date !== TODAY) return NOT_YET;
@@ -134,6 +134,7 @@ before(async () => {
   [browser, pc] = await Promise.all([engine.launch(), startMockPc(site)]);
 });
 beforeEach(() => {
+  site.status.version = '3';
   Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, results: {}, plain: false, jump: null, star: {}, requests: [] });
   errors = [];
 });
@@ -444,6 +445,25 @@ test('更新に失敗したら、古い数字であることを時刻付きで�
   await pass(21);
   await until('#odds-time', '15:01');
   assert.equal(await page.locator('#alerts').innerText(), '');
+  assert.deepEqual(errors, []);
+});
+
+test('パソコン側が新しい版に入れ替わったら、開いたままの画面も読み直す', options, async () => {
+  await openRace();
+  await show('settings');
+  await until('#settings', '版3。');
+  await page.evaluate(() => { window.old = true; });
+  await pass(61);
+  assert.equal(await page.evaluate(() => window.old), true, '版が同じなら読み直さない');
+  site.status.version = '4';
+  await page.focus('#settings select');
+  await pass(61);
+  assert.equal(await page.evaluate(() => window.old), true, '操作している間は待つ');
+  await page.evaluate(() => document.activeElement.blur());
+  await pass(61);
+  await until('#race', '中山11R');
+  await until('#settings', '版4。');
+  assert.equal(await page.evaluate(() => window.old), undefined);
   assert.deepEqual(errors, []);
 });
 

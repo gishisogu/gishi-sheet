@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -42,8 +43,8 @@ function copy(from, to) {
 }
 
 let port = 18800;
-/** 日本語と空白の入ったフォルダーに置いた start.bat を起動する。 */
-async function start(bits, files) {
+/** 日本語と空白の入ったフォルダーに置いた start.bat を起動する。again は、そのフォルダーの start.bat をもう一度開く。 */
+async function start(bits, files, options_ = ['-NoUpdate']) {
   register(bits);
   const base = mkdtempSync(join(tmpdir(), 'keiba-'));
   const app = join(base, 'ダウンロード 期待値 (1)');
@@ -52,29 +53,27 @@ async function start(bits, files) {
   const jv = join(base, 'jv');
   for (const view of ['32', '64']) mkdirSync(join(jv, view), { recursive: true });
   for (const [name, body] of Object.entries(files)) writeFileSync(join(jv, name), body);
-  const mine = ++port;
-  const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${join(app, 'start.bat')}" -NoBrowser -Port ${mine}"`], {
+  cleanup.push(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }));
+  return open(app, jv, ++port, options_);
+}
+async function open(app, jv, mine, options_) {
+  const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${join(app, 'start.bat')}" -NoBrowser -Port ${mine} ${options_.join(' ')}"`], {
     env: { ...process.env, FAKE_JV: jv }, windowsVerbatimArguments: true,
   });
   let output = '';
   for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { output += new TextDecoder('shift_jis').decode(d); });
   const stop = () => { try { execFileSync('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'pipe' }); } catch { /* 終わっている */ } };
-  cleanup.push(() => { stop(); rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); });
+  cleanup.push(stop);
   const get = async (path, init) => {
     const response = await fetch(`http://127.0.0.1:${mine}${path}`, init);
     return { status: response.status, body: Buffer.from(await response.arrayBuffer()) };
   };
-  for (let i = 0; ; i++) {
-    try {
-      const { status } = await get('/api/status');
-      assert.equal(status, 200);
-      break;
-    } catch (error) {
-      if (i > 150 || child.exitCode !== null) throw new Error(`起動しない: ${error.message}\n${output}`);
-      await new Promise((r) => setTimeout(r, 200));
-    }
+  for (let i = 0; !output.includes('起動しました'); i++) {
+    if (i > 150 || child.exitCode !== null) throw new Error(`起動しない\n${output}`);
+    await new Promise((r) => setTimeout(r, 200));
   }
-  return { get, jv, stop, output: () => output, port: mine };
+  assert.equal((await get('/api/status')).status, 200);
+  return { app, get, jv, stop, child, output: () => output, port: mine, again: () => open(app, jv, mine, options_) };
 }
 const errorOf = ({ body }) => JSON.parse(body.toString('utf8'));
 const logOf = (app, bits = 32) => { try { return readFileSync(join(app.jv, `${bits}/log.txt`), 'utf8'); } catch { return ''; } };
@@ -155,6 +154,72 @@ test('JV-Link の常駐サービスが落ちていたら、利用キーのせい
   assert.deepEqual([code, setup], ['agent', false]);
   assert.match(error, /常駐サービス\(JVLinkAgent\)が止まっています/);
   app.stop();
+});
+
+/** いまのコードに手を加えた版を、GitHub が配るのと同じ形の ZIP にする。 */
+function versionOf(change) {
+  const dir = mkdtempSync(join(tmpdir(), 'keiba-src-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }));
+  const app = join(dir, 'keiba-ev');
+  for (const name of ['public', 'windows', 'test']) copy(join(APP, name), join(app, name));
+  for (const name of ['start.bat', 'README.md', '.gitattributes']) copyFileSync(join(APP, name), join(app, name));
+  change(app);
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'core.autocrlf=false', ...args], { stdio: 'pipe', maxBuffer: 1e8 });
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-qm', 'test');
+  const commit = git('rev-parse', 'HEAD').toString().trim();
+  return { commit, zip: git('archive', '--format=zip', `--prefix=gishi-sheet-${commit}/`, 'HEAD') };
+}
+
+test('start.bat を開くたびに、配られている版へ入れ替わる', options, async () => {
+  const site = { release: '', zips: {} };
+  const server = createServer((request, response) => {
+    const [, first] = request.url.split('/');
+    const body = first === 'zip' ? site.zips[request.url.slice(5)] : first === 'claude' ? site.release : null;
+    response.writeHead(body ? 200 : 404, { 'content-type': first === 'zip' ? 'application/zip' : 'text/plain; charset=utf-8' });
+    response.end(body ?? '404: Not Found');
+  });
+  await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
+  cleanup.push(() => server.close());
+  const publish = (number, { commit, zip }) => {
+    site.release = `${number} ${commit}\n`;
+    if (zip) site.zips[commit] = zip;
+  };
+  const from = `http://127.0.0.1:${server.address().port}`;
+  const versionOn = async (app) => JSON.parse((await app.get('/api/status')).body).version;
+
+  publish(9, versionOf((app) => writeFileSync(join(app, 'public/lib/old.js'), '// 9')));
+  const first = await start([], {}, ['-Release', `${from}/{0}/release.txt`, '-Archive', `${from}/zip/{0}`]);
+  assert.match(first.output(), /版9に入れ替えました/);
+  assert.equal(await versionOn(first), '9');
+  assert.equal((await first.get('/lib/old.js')).status, 200);
+  writeFileSync(join(first.app, 'windows/memo.txt'), 'mine');
+
+  publish(10, versionOf((app) => {
+    writeFileSync(join(app, 'public/lib/new.js'), '// 10');
+    writeFileSync(join(app, 'start.bat'), `${readFileSync(join(APP, 'start.bat'), 'latin1')}echo SHOULD-NOT-RUN\r\nrem 10\r\n`);
+  }));
+  const second = await first.again(); // 前の版を開いたまま
+  assert.equal(first.child.exitCode, 0, `前の版は終わっている\n${first.output()}`);
+  assert.doesNotMatch(first.output(), /SHOULD-NOT-RUN/, '動いている間に start.bat が変わっても、続きを読まない');
+  assert.equal(await versionOn(second), '10');
+  assert.deepEqual([(await second.get('/lib/old.js')).status, (await second.get('/lib/new.js')).status], [404, 200]);
+  assert.match(readFileSync(join(second.app, 'start.bat'), 'latin1'), /rem 10\r\n$/);
+  assert.equal(readFileSync(join(second.app, 'windows/memo.txt'), 'utf8'), 'mine', '自分で入れていないファイルには触らない');
+  assert.equal((await second.get('/api/quit', { method: 'POST', headers: { origin: 'http://evil.example' } })).status, 403);
+  second.stop();
+
+  publish(11, { commit: 'f'.repeat(40) }); // 中身を受け取れない版
+  const third = await second.again();
+  assert.match(third.output(), /新しい版への入れ替えはできませんでした。いまの版で起動します。/);
+  assert.equal(await versionOn(third), '10');
+  third.stop();
+
+  publish(8, { commit: 'e'.repeat(40) }); // 古い版には戻さない
+  const fourth = await second.again();
+  assert.doesNotMatch(fourth.output(), /新しい版/);
+  fourth.stop();
 });
 
 test('本物の予想サイトを Windows から読める', { ...options, skip: options.skip || (process.env.LIVE_SITE ? false : 'LIVE_SITE のときだけ') }, async () => {

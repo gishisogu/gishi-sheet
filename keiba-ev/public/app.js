@@ -374,8 +374,20 @@ async function checkEnds(now = Date.now()) {
 }
 
 let phases = '';
-let resultsAt = 0;
+let resultsAt = 0; // 結果とパソコン側の様子を次に調べる時刻
 const isHidden = () => document.visibilityState !== 'visible';
+
+/** パソコン側の様子を聞く。新しい版に入れ替わっていたら、開いたままの画面も読み直す(文字を入れている間は待つ)。 */
+async function askServer() {
+  const old = state.server.version;
+  const server = JSON.parse(new TextDecoder().decode((await api('/api/status')).bytes));
+  if (old != null && server.version !== old) {
+    if (!document.activeElement?.matches('input, textarea, select')) location.reload();
+    return;
+  }
+  state.server = server;
+  render();
+}
 
 function tick() {
   const now = Date.now();
@@ -390,6 +402,7 @@ function tick() {
   if (now >= resultsAt) {
     resultsAt = now + 60_000;
     for (const date of waitingDays(now)) loadDay(date).catch(() => {});
+    askServer().catch(() => {});
   }
   if (state.loading) return;
   const late = state.nextAt && now >= state.nextAt;
@@ -626,10 +639,7 @@ async function begin() {
   render();
   keepAwake();
   setInterval(tick, 1000);
-  api('/api/status').then(({ bytes }) => {
-    state.server = JSON.parse(new TextDecoder().decode(bytes));
-    render();
-  }).catch(() => {});
+  askServer().catch(() => {});
   const today = todayJst();
   const { races } = state;
   if (races.length) {

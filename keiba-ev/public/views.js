@@ -799,6 +799,7 @@ export function settingsView(root, actions, state) {
   const awake = h('input', { type: 'checkbox', checked: settings.keepAwake, onchange: () => actions.setSetting({ keepAwake: awake.checked }) });
   const phone = h('div', { className: 'setting' });
   const discountNow = h('p');
+  const version = h('p', { className: 'block foot' });
   root.append(
     phone,
     pick('interval', 'オッズの更新間隔', [[20, '20秒'], [30, '30秒'], [60, '1分'], [120, '2分']], h('p', null, '発走10分前からは20秒ごとに更新します。JRA-VAN の側で新しくなるのは、混み具合により10秒〜2分ごとです。'), Number),
@@ -818,9 +819,10 @@ export function settingsView(root, actions, state) {
       'オッズは締切まで動きます。買う直前に「見送り」の目安を下回っていないか確かめてください。',
       '期待値が100%を超えていても、必ずもうかるわけではありません。負け続ける週もあります。なくなっても困らない金額にしてください。',
       '一覧のおすすめ順は、期待値の高さと当たりやすさの両方で並べます(ケリー基準の資金成長率)。期待値だけで並べると、めったに当たらない大穴が上に来ます。',
-    ].map((t) => h('li', null, t)))));
+    ].map((t) => h('li', null, t)))), version);
   return (next) => {
     const { lan, local } = next.server;
+    version.textContent = next.server.version ? `版${next.server.version}。パソコンで start.bat を開くたびに、新しい版があれば自動で入れ替わります。` : '';
     phone.hidden = !local || !lan.length;
     phone.replaceChildren(h('label', null, 'iPhone でも見る'), ...lan.map((address) => h('p', { className: 'address' }, address)),
       h('p', null, 'パソコンと同じ Wi-Fi につないだ iPhone の Safari で、上のアドレスを開きます。はじめて起動したときに Windows が通信の許可を求めたら「許可」を選んでください。'));

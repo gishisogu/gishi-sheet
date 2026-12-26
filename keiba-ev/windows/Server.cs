@@ -576,6 +576,7 @@ namespace KeibaEv
         };
 
         private readonly string root;
+        private readonly string version; // 入れ替えて入れた版の番号(update.ps1 が書く)。無ければ空
         private readonly JvLink link;
         private readonly TcpListener listener;
         public readonly int Port;
@@ -584,6 +585,8 @@ namespace KeibaEv
         {
             this.root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             this.link = link;
+            string about = Path.Combine(this.root, "..", "windows", "version.txt");
+            version = File.Exists(about) ? File.ReadAllText(about).Split(' ')[0] : "";
             listener = new TcpListener(IPAddress.Any, port);
             listener.ExclusiveAddressUse = true;
             listener.Start();
@@ -696,18 +699,19 @@ namespace KeibaEv
             int mark = target.IndexOf('?');
             string path = Uri.UnescapeDataString(mark < 0 ? target : target.Substring(0, mark));
             Dictionary<string, string> query = Query(mark < 0 ? "" : target.Substring(mark + 1));
-            if (path == "/api/setup" && method == "POST")
+            if (method == "POST" && (path == "/api/setup" || path == "/api/quit"))
             {
                 string origin;
-                if (!local || (headers.TryGetValue("Origin", out origin) && origin != "http://" + host)) throw new Problem(403, "setup", "設定画面は、このソフトを動かしているパソコンでだけ開けます。");
-                link.OpenSetup();
+                if (!local || (headers.TryGetValue("Origin", out origin) && origin != "http://" + host)) throw new Problem(403, "setup", "この操作は、このソフトを動かしているパソコンでだけできます。");
+                if (path == "/api/setup") link.OpenSetup();
+                else new Thread(Quit).Start();
                 return Json("{}");
             }
             if (method != "GET" && method != "HEAD") throw new Problem(405, "method", "この操作はできません。");
             switch (path)
             {
                 case "/api/status":
-                    return Json("{\"app\":\"keiba-ev\",\"local\":" + (local ? "true" : "false") + ",\"lan\":[" + string.Join(",", Network.Addresses().Select(a => Text.Json("http://" + a + ":" + Port))) + "]}");
+                    return Json("{\"app\":\"keiba-ev\",\"version\":" + Text.Json(version) + ",\"local\":" + (local ? "true" : "false") + ",\"lan\":[" + string.Join(",", Network.Addresses().Select(a => Text.Json("http://" + a + ":" + Port))) + "]}");
                 case "/api/day":
                     return Data(link.Get("0B15", Need(query, "date", @"^20\d{6}$"), 120));
                 case "/api/odds":
@@ -718,6 +722,13 @@ namespace KeibaEv
                     return new Reply(200, "text/plain; charset=x-user-defined", page) { Charset = charset };
             }
             return StaticFile(path);
+        }
+
+        /// <summary>新しい版と入れ替わるために終わる。返事を送り終えるまで少し待つ。</summary>
+        private static void Quit()
+        {
+            Thread.Sleep(300);
+            Environment.Exit(0);
         }
 
         private static Reply Json(string body)

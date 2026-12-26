@@ -311,7 +311,7 @@ export const placeCount = (listed) => (listed >= 8 ? 3 : 2);
 //   倍率 = R × (W + (1 − 当たり票の合計) / 当たりの数) / W   (W は自分の票の割合)
 // は「他の当たり票の合計」について一次式なので、表示される下限〜上限の間を
 // 当たり票の期待値で内分すれば、的中したときの平均的な倍率になる。
-const shareWeight = (low, high, rate, winners) =>
+export const shareWeight = (low, high, rate, winners) =>
   1 / Math.max((winners * ((low + high) / 2)) / rate - (winners - 1), 0.05);
 
 function interpolate(low, high, expected, least, most) {

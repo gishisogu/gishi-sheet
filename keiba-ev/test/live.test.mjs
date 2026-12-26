@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fundsNow, gainOf, stakesFor } from '../public/lib/bankroll.js';
+import { combosOf, costOf, fundsNow, gainOf, pointsOf, stakesFor } from '../public/lib/bankroll.js';
 import { frameOf } from '../public/lib/engine.js';
-import { DECIDE, LINE, MODEL, PARTNERS, READY, floorOf, liveEntry, liveModel, slipsOf } from '../public/lib/live.js';
+import { DECIDE, FORMS, LINE, MODEL, PARTNERS, READY, floorOf, liveEntry, liveModel, slipsOf } from '../public/lib/live.js';
 import { makeMarket, videoField } from './market.mjs';
 
 const field = videoField();
@@ -36,7 +36,7 @@ test('★は期待値 105% から。単勝 10 倍以上の馬には付けない'
   const long = horses.find((x) => odds.win[x.num] >= 10 && odds.win[x.num] < 20).num;
   const model = liveModel(horses, generous(long, 3));
   assert.ok(row(model, long).ev > 1.5 && !row(model, long).star);
-  assert.deepEqual(slipsOf(model, { place: 1000, exacta: 1000 }), []);
+  assert.deepEqual(slipsOf(model, { place: 1000, exacta: 1000, trifecta: 1500 }), []);
 });
 
 test('前日予想は 1 割だけ混ぜる。無ければオッズだけで計算する', () => {
@@ -66,32 +66,52 @@ test('対象外: 障害、7 頭以下。オッズがそろうまでは計算し�
   near(left.rows.reduce((n, x) => n + x.win, 0), 1, 1e-9);
 });
 
-test('買い目は、★の複勝と、★を 1 着に固定した馬単。相手は勝率の高い順で、予算が足りなければ減らす', () => {
+test('買い目は、★の複勝と、★を 1 着に固定した馬単。3連単は、買わなくても記録だけ残す。相手は勝率の高い順で、予算が足りなければ減らす', () => {
   const model = liveModel(horses, generous(second, 1.5));
   const others = favorites.filter((x) => x !== second);
-  const [place, exacta] = slipsOf(model, { place: 2000, exacta: 1000 });
+  const [place, exacta] = slipsOf(model, { place: 2000, exacta: 1000, trifecta: 0 });
   const x = row(model, second);
   assert.deepEqual(place, { type: 'place', num: second, stake: 2000, low: x.low, high: x.high, pay: +x.pay.toFixed(2), place: +x.place.toFixed(4), ev: +x.ev.toFixed(4) });
   assert.deepEqual(exacta, { type: 'exacta', num: second, others: others.slice(0, PARTNERS), stake: 300 });
-  assert.deepEqual(slipsOf(model, { place: 100, exacta: 200 })[1].others, others.slice(0, 2));
-  assert.equal(slipsOf(model, { place: 100, exacta: 0 }).length, 1);
-  assert.deepEqual(slipsOf(liveModel(horses, odds), { place: 2000, exacta: 1000 }), []);
+  assert.deepEqual(slipsOf(model, { place: 100, exacta: 200, trifecta: 0 })[1].others, others.slice(0, 2));
+  assert.equal(slipsOf(model, { place: 100, exacta: 0, trifecta: 300 }).length, 1);
+  assert.deepEqual(slipsOf(liveModel(horses, odds), { place: 2000, exacta: 1000, trifecta: 1500 }), []);
   const entry = liveEntry(model, [place, exacta], 123);
   assert.deepEqual([entry.at, entry.slips.length, entry.end, entry.result], [123, 2, null, null]);
-  assert.ok(entry.rival.every((b) => b.type === 'win' && b.stake === 100));
+  const trial = entry.rival.filter((b) => b.type === 'trifecta');
+  assert.deepEqual(trial, [{ type: 'trifecta', num: second, others: others.slice(0, 3), thirds: others.slice(0, 6), stake: 100 }], '3連単は、買わなくても 15 点を記録しておく');
+  assert.ok(entry.rival.every((b) => ['win', 'trifecta'].includes(b.type) && b.stake === 100));
+  assert.ok(liveEntry(liveModel(horses, odds), [], 123).rival.every((b) => b.type === 'win'), '★が無ければ記録しない');
+});
+
+test('3連単は★の馬を 1 着に固定し、金額が足りる中でいちばん点数の多い形で買う', () => {
+  const model = liveModel(horses, generous(second, 1.5));
+  const others = favorites.filter((x) => x !== second);
+  const at = (trifecta) => slipsOf(model, { place: 1000, exacta: 0, trifecta })[1];
+  const shape = (x) => x && [x.others.length, x.thirds.length, pointsOf(x), x.stake];
+  assert.deepEqual([300, 400, 900, 1000, 1400, 1500, 2900, 3000].map((yen) => shape(at(yen))), [
+    undefined, [1, 5, 4, 100], [1, 5, 4, 200], [2, 6, 10, 100], [2, 6, 10, 100], [3, 6, 15, 100], [3, 6, 15, 100], [3, 6, 15, 200]]);
+  assert.deepEqual(FORMS.map((form) => pointsOf({ num: 9, others: [1, 2, 3].slice(0, form.seconds), thirds: [1, 2, 3, 4, 5, 6].slice(0, form.thirds) })), FORMS.map((form) => form.points));
+  const slip = at(1500);
+  const combos = combosOf(slip);
+  assert.deepEqual([slip.type, slip.num, costOf([slip])], ['trifecta', second, 1500]);
+  assert.equal(new Set(combos.map(String)).size, 15);
+  assert.ok(combos.every(([a, b, c]) => a === second && others.slice(0, 3).includes(b) && others.slice(0, 6).includes(c) && b !== c));
+  assert.deepEqual([combosOf({ num: 4 }), combosOf({ num: 4, others: [1, 2] })], [[[4]], [[4, 1], [4, 2]]]);
 });
 
 test('見送りの目安は、期待値が 100% になる複勝の下限', () => {
   for (const [low, ev, floor] of [[1.5, 1.07, 1.5], [2.1, 1.1, 2], [3, 1.2, 2.5], [1.2, 1.05, 1.2]]) assert.equal(floorOf({ low, ev }), floor);
 });
 
-test('賭け金は、いまの資金に対する割合。100 円単位に切り捨て、複勝は最低 100 円', () => {
-  assert.deepEqual(stakesFor(100_000, 'normal'), { place: 2000, exacta: 500 });
-  assert.deepEqual(stakesFor(118_354, 'normal'), { place: 2300, exacta: 500 });
-  assert.deepEqual(stakesFor(100_000, 'bold'), { place: 3000, exacta: 1000 });
-  assert.deepEqual(stakesFor(100_000, 'careful'), { place: 1000, exacta: 0 });
-  assert.deepEqual(stakesFor(3000, 'normal'), { place: 100, exacta: 0 });
-  assert.deepEqual(stakesFor(0, 'normal'), { place: 100, exacta: 0 });
+test('賭け金は、いまの資金に対する割合。100 円単位に切り捨て、複勝は最低 100 円。3連単は「標準+3連単」だけ', () => {
+  assert.deepEqual(stakesFor(100_000, 'normal'), { place: 2000, exacta: 500, trifecta: 0 });
+  assert.deepEqual(stakesFor(118_354, 'normal'), { place: 2300, exacta: 500, trifecta: 0 });
+  assert.deepEqual(stakesFor(300_000, 'triple'), { place: 6000, exacta: 1500, trifecta: 1500 });
+  assert.deepEqual(stakesFor(100_000, 'bold'), { place: 3000, exacta: 1000, trifecta: 0 });
+  assert.deepEqual(stakesFor(100_000, 'careful'), { place: 1000, exacta: 0, trifecta: 0 });
+  assert.deepEqual(stakesFor(3000, 'triple'), { place: 100, exacta: 0, trifecta: 0 });
+  assert.deepEqual(stakesFor(0, 'normal'), { place: 100, exacta: 0, trifecta: 0 });
 });
 
 test('資金は、書き込んだあとに決めた★の損得で増減する。結果待ちの分は減らしておく', () => {

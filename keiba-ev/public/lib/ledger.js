@@ -1,6 +1,6 @@
 // 成績の記録。発走前に決めた買い目を残しておき、払戻が出たら答え合わせをする。
 
-import { pointsOf } from './bankroll.js';
+import { combosOf, pointsOf } from './bankroll.js';
 import { GRADES } from './plan.js';
 
 const KEEP = 3000; // 残しておくレース数。1 日 36 レースなら 80 日分ほど
@@ -47,11 +47,11 @@ export const swing = (races) => 2.8 / Math.sqrt(races);
 
 /* ---- 直前モデル ---- */
 
-/** 買い目 1 行の戻り(円)。馬単ながしは、相手ごとに見て合計する。back は払戻、refund は返還。 */
-function settle({ type, num, others = [null], stake }, { paid, flat, refund }) {
+/** 買い目 1 行の戻り(円)。馬単と3連単は、組ごとに見て合計する。back は払戻、refund は返還。 */
+function settle(slip, { paid, flat, refund }) {
+  const { type, stake } = slip;
   const out = { back: 0, refund: 0 };
-  for (const other of others) {
-    const nums = other == null ? [num] : [num, other];
+  for (const nums of combosOf(slip)) {
     const times = paid[type][nums.join('-')];
     if (!times && nums.some((n) => refund.horses.includes(n))) out.refund += stake;
     else out.back += Math.round(stake * (times ?? flat[type] ?? 0));
@@ -59,7 +59,7 @@ function settle({ type, num, others = [null], stake }, { paid, flat, refund }) {
   return out;
 }
 
-/** 直前モデルの答え合わせ。slips は買い目、rival は比べるための単勝。 */
+/** 直前モデルの答え合わせ。slips は買い目、rival は比べるために買ったことにしたもの。 */
 export const judgeLive = ({ slips, rival }, payouts) => ({ slips: slips.map((x) => settle(x, payouts)), rival: rival.map((x) => settle(x, payouts)) });
 
 const rowsOf = (slips, results) => slips.map((x, i) => ({ type: x.type, staked: x.stake * pointsOf(x), ...results[i] }));

@@ -283,7 +283,8 @@ test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分
   const modelNow = () => liveModel(...inputs(r, site.shift));
   const model = modelNow();
   assert.deepEqual(model.rows.filter((x) => x.star).map((x) => x.num), [b], '複勝が高く付いている 2 番人気だけ');
-  const partners = model.rows.filter((x) => x.num !== b).slice(0, 3).map((x) => x.num);
+  const rest = model.rows.filter((x) => x.num !== b).map((x) => x.num); // 勝ちそうな順
+  const partners = rest.slice(0, 3);
   const shown = () => page.locator('.live .picks li').evaluateAll((rows) => rows.map((row) => [row.querySelector('.type').textContent, [...row.querySelectorAll('.what .n')].map((n) => +n.textContent), row.querySelector('.stake').textContent]));
   const ev = (m) => rateText(m.rows.find((x) => x.num === b).ev);
   const record = () => page.evaluate((id) => JSON.parse(localStorage['keiba-ev-live'] ?? '{}')[id], ID);
@@ -307,6 +308,10 @@ test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分
   assert.deepEqual((await shown()).map((x) => x[2]), ['6,000円', '各500円']);
   await page.selectOption('.live .money select', 'careful');
   assert.deepEqual(await shown(), [['複勝', [b], '3,000円']], '控えめなら馬単は買わない');
+  await page.selectOption('.live .money select', 'triple');
+  assert.deepEqual((await shown())[2], ['3連単', [b, ...partners, ...rest.slice(0, 6)], '各100円']);
+  assert.match(await text('.live .picks li:nth-child(3)'), /1着\s+\d+\s+2着(\s+\d+){3}\s+3着(\s+\d+){6}\s[^]*15点\(計1,500円\)/);
+  assert.match(await text('.live .money p'), /3連単に0\.5%\(1,500円まで\)/);
   await page.selectOption('.live .money select', 'normal');
 
   await choose(raceId(race(9, 11)));
@@ -325,6 +330,8 @@ test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分
   assert.match(await text('.live p'), /15:43までに買ってください/);
   const kept = await record();
   assert.deepEqual(kept.slips.map((x) => [x.type, x.num, x.others, x.stake]), [['place', b, undefined, 6000], ['exacta', b, partners, 500]]);
+  const trial = kept.rival.filter((x) => x.type === 'trifecta');
+  assert.deepEqual(trial.map((x) => [x.num, x.others, x.thirds.length, x.stake]), [[b, partners, 6, 100]], '3連単は、買わなくても試しに記録する');
   assert.equal(kept.slips[0].ev, +modelNow().rows.find((x) => x.num === b).ev.toFixed(4), '決まる直前のオッズで決める');
   site.star = {}; // 決まったあとに付きすぎが消えても、買い目は変えず、見積もりだけを直す
   await pass(25);
@@ -333,17 +340,20 @@ test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分
   assert.match(await text('.live p'), /期待値が100%を切りました。まだ買っていなければ見送って/);
   await page.selectOption('.live .money select', 'careful'); // 決まったあとで賭け方を変えても、馬は変えずに金額だけを直す
   assert.deepEqual(await shown(), [['複勝', [b], '3,000円']]);
+  await page.selectOption('.live .money select', 'triple');
+  assert.deepEqual((await record()).slips.map((x) => [x.type, x.num, x.stake]), [['place', b, 6000], ['exacta', b, 500], ['trifecta', b, 100]]);
   await page.selectOption('.live .money select', 'normal');
   assert.deepEqual((await shown()).map((x) => [x[1][0], x[2]]), [[b, '6,000円'], [b, '各500円']]);
 
   site.kind = '4';
-  site.results = { [ID]: { place: { [a]: 1.4, [b]: 2.1, [d]: 2.2 }, exacta: { [`${b}-${partners[0]}`]: 14.2 }, bracket: { '1-1': 9 } } };
+  site.results = { [ID]: { place: { [a]: 1.4, [b]: 2.1, [d]: 2.2 }, exacta: { [`${b}-${partners[0]}`]: 14.2 }, trifecta: { [`${b}-${partners[0]}-${partners[2]}`]: 70.5 }, bracket: { '1-1': 9 } } };
   await page.clock.fastForward(12 * minute);
   await pass(65);
   await show('record');
   const back = 6000 * 2.1 + 500 * 14.2;
   await until('.stars', `中山11R複勝${b}7,500円${back.toLocaleString('ja-JP')}円`);
   assert.match(await text('.stars .record tbody tr:nth-child(3)'), new RegExp(`^★の合計\\s+2\\s+100.0%\\s+${rateText(back / 7500)}\\s+\\+${(back - 7500).toLocaleString('ja-JP')}円$`));
+  assert.match(await text('.stars .record tbody tr:nth-child(4)'), /^3連単の試し\s+1\s+100\.0%\s+470%\s+\+5,550円$/, '買っていないので、合計と資金には入れない');
   assert.match(await text('.stars'), new RegExp(`いまの資金は${(300_000 + back - 7500).toLocaleString('ja-JP')}円です`));
   await until('.stars', `決めたとき平均${rateText(kept.slips[0].ev)}、締め切り後の最終オッズでは平均${ev(modelNow())}`);
   await page.reload();
@@ -606,7 +616,12 @@ test('過去のオッズで確かめる: レース中は待ち、閉じても続
   assert.match(await table(0), /3分前\s+4.0分前\s+2\s+100.0%\s+190%\s+±0%\s+1分前\s+4.0分前\s+2/);
   assert.match(await table(0), /5分前\s+6.0分前\s+0\s+–\s+–\s+–/);
   assert.match(await table(1), /複勝\s+2\s+100.0%\s+190%.*\s+馬単 3頭へ\s+2\s+100.0%\s+400%/);
+  assert.match(await table(1), /馬単 3頭へ[^]*3連単 15点\s+2\s[^]*3連単 10点\s+2\s[^]*3連単 4点\s+2\s[^]*単勝\s+2\s/);
   assert.match(await table(2), /控えめ\s+101,800円\s+101%\s+−0%/);
+  assert.match(await text('#record'), /ほかの券種で、100%を超えるものを探す\s+新しい候補は、いまのところありません。/);
+  assert.match(await table(3), /単勝\s[^]*複勝\s[^]*枠連\s[^]*馬連\s[^]*ワイド\s[^]*馬単\s[^]*3連複\s/);
+  const bold = (n) => page.locator('#record > div').last().locator('.record').nth(n).locator('tbody th').evaluateAll((all) => all.filter((x) => +getComputedStyle(x).fontWeight > 500).map((x) => x.textContent));
+  assert.deepEqual([await bold(1), await bold(3), await bold(4)], [['複勝', '馬単 3頭へ'], [], []], '太字は、買い目に出している券種と、候補だけ');
 
   // 買い方を決めたあとのレースも足す。途中で閉じて、レースが終わってから開くと、続きから進む
   await page.selectOption('.study select', 'きのうまで全部');

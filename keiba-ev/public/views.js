@@ -10,7 +10,7 @@ import { comma, formatDuration, formatEv, formatOdds, formatOnce, formatProb, fo
 import { byGrade, liveRows, rivalRows, summarize, swing, tally } from './lib/ledger.js';
 import * as live from './lib/live.js';
 import { BUY, DECIDE, GRADES, LAST, PAST, phaseOf, staleFrames } from './lib/plan.js';
-import { BANDS, LEARNED, SET_AT, report } from './lib/past.js';
+import { BANDS, ENOUGH, LEARNED, SET_AT, report } from './lib/past.js';
 import { FIELDS } from './lib/prediction.js';
 import { TRACKS, parseRaceId, raceId, raceLabel, sameRace } from './lib/race.js';
 import { ALL } from './lib/study.js';
@@ -218,13 +218,16 @@ function liveAdvice({ slips, skip }, start, phase, entry) {
 }
 
 function slipList({ slips, result }, frames, names) {
+  const badges = (nums) => nums.map((n) => badge(n, frames.get(n)));
   return h('ul', { className: 'picks' }, slips.map((x, i) => {
     const place = x.type === 'place';
+    const leg = (label, nums) => h('span', { className: 'leg' }, h('i', null, label), badges(nums));
     return h('li', { className: result?.slips[i]?.back ? 'won' : '' },
-      h('span', { className: 'what' }, h('span', { className: 'type' }, TYPES[x.type].label), badge(x.num, frames.get(x.num)),
-        place ? h('span', { className: 'who' }, names.get(x.num) ?? '') : [h('i', null, '→'), ...x.others.map((n) => badge(n, frames.get(n)))]),
+      h('span', { className: 'what' }, h('span', { className: 'type' }, TYPES[x.type].label),
+        x.thirds ? h('span', { className: 'legs' }, leg('1着', [x.num]), leg('2着', x.others), leg('3着', x.thirds))
+          : [...badges([x.num]), ...(place ? [h('span', { className: 'who' }, names.get(x.num) ?? '')] : [h('i', null, '→'), ...badges(x.others)])]),
       h('b', { className: 'stake' }, place ? yen(x.stake) : `各${yen(x.stake)}`),
-      h('small', null, place ? `${formatRange(x.low, x.high)}倍・下限が${formatOdds(live.floorOf(x))}倍を切ったら見送り` : `1着ながし・${pointsOf(x)}点(計${yen(x.stake * pointsOf(x))})`),
+      h('small', null, place ? `${formatRange(x.low, x.high)}倍・下限が${formatOdds(live.floorOf(x))}倍を切ったら見送り` : `${x.thirds ? 'フォーメーション' : '1着ながし'}・${pointsOf(x)}点(計${yen(x.stake * pointsOf(x))})`),
       h('small', { className: 'value' }, place ? `的中 ${formatProb(x.place)}・期待値 ${formatEv(x.ev)}` : ''));
   }));
 }
@@ -307,9 +310,11 @@ function livePanel(actions, state) {
     if (panel.hidden) return;
     const { settings, lives } = next;
     const have = fundsNow(settings, lives);
-    const { place, exacta } = stakesFor(have, settings.pace);
+    const stakes = stakesFor(have, settings.pace);
     if (document.activeElement !== funds) funds.value = comma(have);
-    note.textContent = `★1頭につき、複勝に資金の${+(PACES[settings.pace].place * 100).toFixed(2)}%(${yen(place)})${exacta ? `、馬単に${+(PACES[settings.pace].exacta * 100).toFixed(2)}%(${yen(exacta)}まで)` : ''}。結果が出るたびに資金も金額も自動で変わります。実際の残高と違うときは書き直してください。`;
+    const shares = ['place', 'exacta', 'trifecta'].filter((type) => PACES[settings.pace][type])
+      .map((type) => `${TYPES[type].label}に${type === 'place' ? '資金の' : ''}${+(PACES[settings.pace][type] * 100).toFixed(2)}%(${yen(stakes[type])}${type === 'place' ? '' : 'まで'})`);
+    note.textContent = `★1頭につき、${shares.join('、')}。結果が出るたびに資金も金額も自動で変わります。実際の残高と違うときは書き直してください。`;
     body.replaceChildren(...(next.scope === 'all' ? every(next, list, now) : one(next, list[0], now)));
   }
   return { panel, draw };
@@ -505,7 +510,8 @@ function starRecord({ lives, settings }) {
   const all = entries.map(([, x]) => x);
   const rows = liveRows(all);
   const mine = tally(rows);
-  const of = (type) => tally(rows.filter((x) => x.type === type));
+  const of = (type, list = rows) => tally(list.filter((x) => x.type === type));
+  const trial = rivalRows(all);
   const ended = all.filter((x) => x.end?.length);
   const fixed = ended.flatMap((x) => x.slips.filter((y) => y.type === 'place').map((y) => y.ev));
   const starred = entries.filter(([, x]) => x.slips.length).slice(0, 100);
@@ -513,8 +519,9 @@ function starRecord({ lives, settings }) {
     h('div', { className: 'block' }, h('h2', null, '★の成績(直前モデル)'), h('p', null, mine.races
       ? `いまの資金は${yen(fundsNow(settings, lives))}です。${of('place').races ? `この点数だと、運だけで回収率が±${Math.round(200 / Math.sqrt(of('place').races))}%くらい動きます。` : ''}`
       : 'まだ結果がありません。発走3分前に決まった★を自動で記録し、払戻が出ると答え合わせをします。買わずに見ているだけでも記録されます。')),
-    sheet(['点数', '的中率', '回収率', '収支'], [totalRow('★の複勝', of('place')), totalRow('★の馬単', of('exacta')), totalRow('★の合計', mine), totalRow('開発者の方式', tally(rivalRows(all)))]),
-    h('div', { className: 'block' }, h('p', null, `「開発者の方式」は、同じ予想で開発者の公開しているやり方どおりに単勝を100円ずつ買った場合の参考です。`)),
+    sheet(['点数', '的中率', '回収率', '収支'], [totalRow('★の複勝', of('place')), totalRow('★の馬単', of('exacta')), of('trifecta').races > 0 && totalRow('★の3連単', of('trifecta')), totalRow('★の合計', mine),
+      totalRow('3連単の試し', of('trifecta', trial)), totalRow('開発者の方式', of('win', trial))].filter(Boolean)),
+    h('div', { className: 'block' }, h('p', null, `「3連単の試し」は、★の3連単${live.FORMS[0].points}点を、買っても買わなくても100円ずつ買ったことにした参考です。「開発者の方式」は、同じ予想で開発者の公開しているやり方どおりに単勝を100円ずつ買った場合の参考です。`)),
     fixed.length > 0 && h('div', { className: 'block' }, h('p', null, `★の期待値は、決めたとき平均${formatEv(mean(fixed))}、締め切り後の最終オッズでは平均${formatEv(mean(ended.flatMap((x) => x.end)))}でした(${fixed.length}点)。`)),
     starred.length > 0 && h('div', { className: 'block' }, h('ul', { className: 'results' }, starred.map(([id, x]) => {
       const back = x.result?.slips.reduce((n, y) => n + y.back + y.refund, 0);
@@ -523,8 +530,9 @@ function starRecord({ lives, settings }) {
     }))),
     h('div', { className: 'block' }, h('h3', null, '過去のレースで試した★の成績'), h('p', null,
       `${live.PAST.races}で、最終オッズでの期待値が100%以上だった馬を全部買ったことにした結果です。「初めてのレース」は、買い方を決めてから初めて調べた分です。`), h('p', null,
-      '実際は発走3分前のオッズで決めるので、これより下がります。オッズが3〜5%ずれるとして計算し直すと、★(105%以上)の複勝の回収率は平均106%でした。')),
+      '実際は発走3分前のオッズで決めるので、これより下がります。オッズが3〜5%ずれるとして計算し直すと、★(105%以上)の回収率は平均で、複勝106%・馬単113%・3連単117%でした。')),
     sheet(['点数', ...PAST_HEADS], live.PAST.rows.map(pastRow)),
+    h('div', { className: 'block' }, h('p', null, '3連単は、★の馬を1着に固定し、勝ちそうな順に2着へ3頭、3着へ6頭を置いた場合です。当たるのは5〜6回に1回で、26回続けてはずれたこともあります。半年ごとに見ると、100%を下回った時期もありました。')),
     h('div', { className: 'block' }, h('p', null, '同じ馬からほかの券種を買った場合。100%前後にとどまったので、買い目には入れていません。')),
     sheet(['点数', ...PAST_HEADS], live.PAST.others.map(pastRow)),
   ];
@@ -576,33 +584,43 @@ const main = (on, row) => {
   row.classList.toggle('main', on);
   return row;
 };
-const BOUGHT = new Set(['place', 'exacta', 'bracket']); // 買い目に出している券種
+/** 買い目に出している券種か。 */
+const bought = (type, pace) => type === 'bracket' || PACES[pace][type] > 0;
+/** 探すときの見かた。それぞれ、高く付いていた組の表の題と、期待値の高さごとの表の題。 */
+const VIEWS = [['all', 'ほかの全部の券種のオッズから見て、高く付いていた組', 'ほかの全部の券種のオッズから見た期待値'], ['win', '単勝のオッズだけから見て、高く付いていた組', '単勝のオッズだけから見た期待値']];
 
 function studyReport({ from, to, races, trends, minutes, tickets, drift, growth, pools, grades }, { funds, pace }) {
   const rule = minutes.find((x) => x.rule);
   const percent = (x) => `${Math.round(x * 100)}%`;
   const bands = BANDS.map((x, i) => (i === 0 ? `${percent(BANDS[1])}未満` : BANDS[i + 1] ? `${percent(x)}〜` : `${percent(x)}以上`));
   const block = (title, ...texts) => h('div', { className: 'block' }, title && h('h3', null, title), ...texts.map((x) => h('p', null, x)));
+  const found = [...new Set(VIEWS.flatMap(([view]) => pools[view]).filter((x) => x.hope && !bought(x.type, pace)).map((x) => x.label))];
+  const rateOrNone = (x) => (x.count ? rateCell(x.rate) : '–');
   return [
     block('★の複勝は、いつのオッズで決めるとよいか',
       `${longDate(from)}から${longDate(to)}までの、平地で8頭以上の${comma(races)}レースで計算しました(発走前のオッズの動きが分かるのは${comma(trends)}レース)。払戻は実際のものです。`,
       ...(drift ? [`発走${rule.minutes}分前に決めた★の期待値は平均${formatEv(drift.decided)}で、同じ馬の締め切り後の期待値は平均${formatEv(drift.end)}でした。`] : []),
       '太字がいまの決まりです。差が誤差(±)より小さければ、どれがよいかはまだ決められません。「使ったオッズ」は、そのとき手に入ったいちばん新しいオッズが、平均で発走の何分前のものだったかです。'),
     sheet(['使ったオッズ', '点数', ...PAST_HEADS], minutes.map((x) => main(x.rule, bodyRow(x.minutes ? `${x.minutes}分前` : '最終オッズ', !x.minutes ? '締切後' : x.age == null ? '–' : `${x.age.toFixed(1)}分前`, ...triedCells(x))))),
-    block(`${rule.minutes}分前に決めた★から、何を買うとよいか`, '「頭へ」は、勝ちそうな順にその数の相手へ流し、どの組も同じ額ずつ買った場合です。太字は、いま買い目に出している券種です。'),
-    sheet(['点数', ...PAST_HEADS], tickets.map((x) => main(BOUGHT.has(x.type), bodyRow(x.label, ...triedCells(x))))),
+    block(`${rule.minutes}分前に決めた★から、何を買うとよいか`,
+      `「頭へ」は、勝ちそうな順にその数の相手へ流し、どの組も同じ額ずつ買った場合です。3連単は★の馬を1着に固定し、勝ちそうな順に、${live.FORMS.map((x) => `${x.points}点は2着${x.seconds}頭・3着${x.thirds}頭`).join('、')}を置いた場合です。太字は、いま買い目に出している券種です。`),
+    sheet(['点数', ...PAST_HEADS], tickets.map((x) => main(bought(x.type, pace), bodyRow(x.label, ...triedCells(x))))),
     ...(growth.length ? [
-      block(`資金${yen(funds)}は、いくらになっていたか`, `${rule.minutes}分前に決めた★の複勝と馬単を、資金に対する割合で買い続けた場合(複利)です。「最大の落ち込み」は、途中でいちばん増えたときから、どれだけ減ったかです。`),
+      block(`資金${yen(funds)}は、いくらになっていたか`, `${rule.minutes}分前に決めた★を、資金に対する割合で買い続けた場合(複利)です。「最大の落ち込み」は、途中でいちばん増えたときから、どれだけ減ったかです。`),
       sheet(['最後の資金', '倍率', '最大の落ち込み'], growth.map((x) => main(x.key === pace, bodyRow(x.label, yen(x.funds), rateCell(x.funds / funds), `−${percent(x.drop)}`)))),
     ] : []),
-    h('details', null, h('summary', null, '券種ごとの、期待値と実際の回収率'),
-      block(null, '単勝オッズから出した的中率と、それぞれの券種の最終オッズで期待値を計算し、その高さごとに、当たりやすい組ほど多く買った場合の回収率です。期待値の高い列でも回収率が低い券種は、オッズの見かけほど得になりません。太字は、いま買い目に出している券種です。', `複勝の行には、★の対象から外している単勝${live.MAX_ODDS}倍以上の馬も入っています。`),
-      sheet([`${formatEv(live.LINE)}以上の合計`, '誤差', ...bands], pools.map((x) => main(BOUGHT.has(x.type), bodyRow(x.label, x.good.count ? rateCell(x.good.rate) : '–', x.good.count ? `±${percent(x.good.error)}` : '–',
-        ...x.bands.map((b) => (b.count ? formatEv(b.rate) : '–'))))))),
+    block('ほかの券種で、100%を超えるものを探す', h('b', null, found.length ? `新しい候補: ${found.join('・')}` : '新しい候補は、いまのところありません。'),
+      `それぞれの券種のオッズを、ほかの券種のオッズから出した的中率と比べ、期待値${formatEv(live.LINE)}以上に見えた組を全部、当たりやすい組ほど多く買った場合の回収率です。`,
+      `候補(太字)は、${ENOUGH}レース以上あって、前半も後半も100%を超え、合計から誤差を引いても100%を超えた券種です。締め切り後のオッズでの計算なので、実際はこれより下がります。3連単は、オッズのデータが大きすぎるので調べていません。`),
+    ...VIEWS.flatMap(([view, title]) => [block(null, title), sheet(['レース', '回収率', '誤差', '前半', '後半'], pools[view].filter((x) => x.type !== view)
+      .map((x) => main(x.hope, bodyRow(x.label, comma(x.good.count), rateOrNone(x.good), x.good.rate ? `±${percent(x.good.error)}` : '–', ...x.halves.map(rateOrNone)))))]),
+    h('details', null, h('summary', null, '期待値の高さごとの、実際の回収率'),
+      block(null, '上と同じ計算を、期待値の高さで分けたものです。期待値の高い列でも回収率が低い券種は、オッズの見かけほど得になりません。太字は、いま買い目に出している券種です。', `複勝の行には、★の対象から外している単勝${live.MAX_ODDS}倍以上の馬も入っています。`),
+      ...VIEWS.flatMap(([view, , title]) => [block(null, title), sheet(bands, pools[view].map((x) => main(bought(x.type, pace), bodyRow(x.label, ...x.bands.map((b) => (b.count ? formatEv(b.rate) : '–'))))))])),
     h('details', null, h('summary', null, '枠連の設定ごとの成績'),
       ...[['early', `発走${SET_AT}分前に決めた場合`, '妥当なオッズは、単勝オッズから出しています(馬連の途中のオッズは取っていません)。'],
         ['final', '最終オッズで決めた場合', '妥当なオッズは、馬連のオッズから出しています。']].flatMap(([at, title, text]) => [
-        block(title, text), sheet(['レース', ...PAST_HEADS], grades.map((x) => bodyRow(`設定${x.grade}`, ...triedCells(x[at]))))])),
+        block(title, text), sheet(['レース', ...PAST_HEADS], grades.map((x) => main(x.grade >= BUY, bodyRow(`設定${x.grade}`, ...triedCells(x[at])))))])),
   ];
 }
 
@@ -934,7 +952,8 @@ export function settingsView(root, actions, state) {
     h('div', { className: 'guide' }, h('h2', null, '数字の見かた'), h('ul', null, [
       `★(直前モデル)は、3着以内に来る確率に比べて複勝が高く付いている馬です。確率は単勝オッズ9割・前日予想1割で出し、期待値${formatEv(live.LINE)}以上に付けます。過去のレースで、期待値の計算どおりに戻ってきた買い方です。`,
       '★は発走3分前に決まり、そのあとは変わりません。馬単は、★の馬を1着に固定して、勝ちそうな順に3頭へ流します。',
-      `賭ける額は、いまの資金に対する割合です(控えめ: 複勝1%、標準: 複勝2%+馬単0.5%、攻め: 複勝3%+馬単1%)。当たって資金が増えれば次の額も増え、減れば小さくなります。割合を上げても増え方はあまり変わらず、途中の落ち込みが大きくなります。`,
+      `賭け方で「標準+3連単」を選ぶと、★の馬を1着に固定した3連単も出ます。${live.FORMS.map((x) => `資金${comma(x.points * 100 / PACES.triple.trifecta)}円からは2着${x.seconds}頭・3着${x.thirds}頭の${x.points}点`).reverse().join('、')}です。`,
+      `賭ける額は、いまの資金に対する割合です(控えめ: 複勝1%、標準: 複勝2%+馬単0.5%、標準+3連単: さらに3連単0.5%、攻め: 複勝3%+馬単1%)。当たって資金が増えれば次の額も増え、減れば小さくなります。割合を上げたり3連単を足したりしても、増え方はあまり変わらず、途中の落ち込みが大きくなります。`,
       `設定1〜6は、枠連を的中率30%くらいになるように買ったときの推定回収率です。${GRADES.slice(0, -1).map(([grade, from]) => `設定${grade}は${formatEv(from)}`).join('、')}以上。票の多い馬連のオッズから妥当な枠連オッズを出し、それより高く付いている組を選びます。`,
       '「期待値の一覧」は、前日予想をそのまま信じて「予想の的中率 × いまのオッズ」を計算したものです。予想が実際より強気なら、期待値も実際より高く出ます。',
       'オッズは締切まで動きます。買う直前に「見送り」の目安を下回っていないか確かめてください。',

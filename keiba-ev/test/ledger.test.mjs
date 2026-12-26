@@ -44,6 +44,15 @@ test('直前モデルの答え合わせ: 複勝・馬単ながし・開発者の
   assert.deepEqual(of({ win: { 1: 2 }, place: { 1: 1.1, 3: 1.2, 12: 2 }, exacta: { '1-3': 9 } }, { horses: [7] }), [[0, 2000], [0, 600], [0, 100], [0, 0]], '★の馬が除外なら全部返還');
   assert.deepEqual(of(paid, { consolation: { exacta: 0.7 } })[1], [420, 0], '特払は、どの組にも 100 円につき 70 円');
 
+  const form = { type: 'trifecta', num: 7, others: [12, 1, 3], thirds: [12, 1, 3, 5, 8, 2], stake: 200 };
+  const three = (paid, options) => judgeLive({ slips: [form], rival: [] }, payouts(paid, options)).slips[0];
+  assert.deepEqual(three({ trifecta: { '7-12-5': 80.5 } }), { back: 16100, refund: 0 });
+  assert.deepEqual(three({ trifecta: { '7-5-12': 80.5 } }), { back: 0, refund: 0 }, '2着は 3 頭だけ');
+  assert.deepEqual(three({ trifecta: { '12-7-5': 60 } }), { back: 0, refund: 0 }, '★が 1着でなければはずれ');
+  assert.deepEqual(three({ trifecta: { '7-12-1': 30, '7-1-12': 25 } }), { back: 11000, refund: 0 }, '同着');
+  assert.deepEqual(three({ trifecta: { '7-12-5': 80.5 } }, { horses: [3] }), { back: 16100, refund: 7 * 200 }, '除外の馬が入った 7 組は返還');
+  assert.deepEqual(three({ trifecta: { '1-2-3': 9 } }, { horses: [7] }), { back: 0, refund: 15 * 200 });
+
   const done = [{ ...entry, result: judgeLive(entry, payouts(paid)) }, { ...entry, result: judgeLive(entry, payouts({ win: { 1: 2 }, place: { 1: 1.1 }, exacta: { '1-3': 9 } }, { horses: [7] })) }, { ...entry, result: null }];
   assert.deepEqual(tally(liveRows(done)), { races: 2, hits: 2, staked: 2600, back: 21960, hitRate: 1, rate: 21960 / 2600 }, '返還と結果待ちは数えない');
   assert.deepEqual(tally(rivalRows(done)), { races: 3, hits: 1, staked: 300, back: 770, hitRate: 1 / 3, rate: 770 / 300 });

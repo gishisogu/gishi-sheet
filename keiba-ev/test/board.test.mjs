@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  countBets, dateLabel, dayAfter, direction, isOver, keepLastGood, matchHorses, newlyMatched, nextDelay, nextRace, nextToScan, noticesOf, oddsState,
+  dateLabel, dayAfter, direction, isOver, keepLastGood, matchHorses, newlyMatched, nextDelay, nextRace, nextToScan, noticesOf, oddsState,
   pickBets, scanDelay, startTime, todayJst,
 } from '../public/lib/board.js';
 import { formatDuration, formatEv, formatOdds, formatProb } from '../public/lib/format.js';
@@ -20,7 +20,7 @@ test('条件に合う馬券を選び、並べ替え、券種ごとに数える',
   assert.deepEqual(keys({ minProb: 0.01 }), ['4', '2-4-15']);
   const only = pickBets([{ bets }], { type: 'trio' });
   assert.deepEqual([only.rows.length, only.total], [1, 3]);
-  assert.equal(countBets([{ ...bets[1], ev: 1 }], {}), 1, 'ちょうど 100% も含む');
+  assert.equal(pickBets([{ bets: [{ ...bets[1], ev: 1 }] }], {}).total, 1, 'ちょうど 100% も含む');
 });
 
 test('何レース分でも 1 つの一覧にまとめて並べ、どのレースのものか分かる', () => {
@@ -28,7 +28,7 @@ test('何レース分でも 1 つの一覧にまとめて並べ、どのレー�
   const found = pickBets([a, b], {});
   assert.deepEqual(found.rows.map((r) => [r.source.id, r.bet.key]), [['b', '7'], ['a', '4'], ['b', '2-4-15']]);
   assert.equal(found.counts.win, 2);
-  assert.equal(countBets(a.bets, { minEv: 1 }) + countBets(b.bets, { minEv: 1 }), found.total);
+  assert.equal(found.total, 3);
 });
 
 test('新しく条件を満たした馬券だけに印を付ける', () => {

@@ -148,6 +148,30 @@ select, input, textarea {
 .summary { padding: 0 var(--pad) 8px; font-size: 13px; color: var(--dim); }
 .summary b { color: var(--ink); }
 
+/* ---- 作戦の買い目 ---- */
+.plan { margin-bottom: 20px; padding: 12px var(--pad) 14px; background: var(--card); border-block: 1px solid var(--line); }
+.plan :is(h2, h3) { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+.plan h3 { margin: 16px 0 0; font-size: 15px; }
+.plan p { font-size: 13px; color: var(--dim); }
+.plan label { display: block; margin: 14px 0 8px; font-size: 13px; color: var(--dim); }
+.plan select { width: auto; min-width: 150px; margin-left: 8px; }
+.phase { flex: none; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 700; line-height: 1.4; background: var(--tint); color: var(--dim); }
+.phase.now { background: var(--go); color: var(--card); }
+.phase.last { background: var(--warn-bg); color: var(--warn); }
+.link { min-height: 32px; padding: 0; border: 0; background: none; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.picks { margin: 8px 0 0; padding: 0; list-style: none; }
+.picks li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.picks .what { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.picks .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--dim); }
+.picks .stake { font-size: 19px; line-height: 1.2; text-align: right; }
+.picks small { font-size: 12px; color: var(--dim); }
+.picks .value { text-align: right; color: var(--go); }
+.plan .sum { text-align: right; }
+.picks + .sum { padding-top: 9px; border-top: 1px solid var(--line); }
+.plan .skip { margin-top: 14px; }
+.sum b { margin-left: 2px; font-size: 16px; color: var(--ink); }
+.title { margin: 0 0 6px; padding: 0 var(--pad); }
+
 /* ---- 買い目の一覧 ---- */
 .bets { width: 100%; table-layout: fixed; border-collapse: collapse; background: var(--card); border-block: 1px solid var(--line); }
 .bets th:nth-child(2) { width: 74px; }

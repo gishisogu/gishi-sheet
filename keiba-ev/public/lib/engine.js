@@ -393,8 +393,10 @@ export function growthRate(prob, odds) {
  *   discount     { lambda, tau } 固定するとき。省略時は 3連単オッズから推定
  *   marketWeight 市場の見立てを混ぜる割合(0〜1)
  *   rangeOdds    'expected' | 'low'  複勝・ワイドの倍率の扱い
+ *   types        計算する券種(省略時は全券種)
  */
 export function evaluate(horses, odds, options = {}) {
+  const { types = TYPE_KEYS } = options;
   const listed = horses.length;
   const live = horses.filter((h) => !h.scratched);
   const numbers = live.map((h) => h.num);
@@ -443,7 +445,7 @@ export function evaluate(horses, odds, options = {}) {
   const placed = placePayouts(odds.place, numbers, prob, winners);
   const wide = widePayouts(odds.wide, numbers, prob);
   // 発売の有無は券種ごとに 1 回だけ調べる(3連単は 4,896 通りあるのでループ内で数えない)
-  const onSale = Object.fromEntries(TYPE_KEYS.map((type) => [type, Object.keys(odds[type] ?? {}).length > 0]));
+  const onSale = Object.fromEntries(TYPE_KEYS.map((type) => [type, types.includes(type) && Object.keys(odds[type] ?? {}).length > 0]));
 
   for (let i = 0; i < n; i++) {
     if (onSale.win) add('win', [numbers[i]], prob.first[i], odds.win[numbers[i]]);

@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { after, before, beforeEach, test } from 'node:test';
-import { evaluate } from '../public/lib/engine.js';
+import { TYPES, evaluate } from '../public/lib/engine.js';
 import { parseOdds } from '../public/lib/jv.js';
+import { planRace } from '../public/lib/plan.js';
 import { parseRaceId, raceId } from '../public/lib/race.js';
 import { SITE, blogPage, topPage } from './blog.mjs';
 import { dayRecords, oddsRecords } from './jvdata.mjs';
@@ -35,14 +36,21 @@ const LETTERS = 'アイウエオカキクケコサシスセソタチ';
 const nameOf = ({ track, number }, i) => `${LETTERS[i]}${LETTERS[number]}${track === 6 ? 'ナカヤマ' : 'ハンシン'}`;
 const own = ({ track, number }) => mix(field, (i) => 0.3 * Math.sin(i * number + track));
 const marketOf = (r, shift = 0) => makeMarket(mix(own(r), (i) => shift * Math.sin(i * 1.7 + 1)));
+const LIKED = [10, 13]; // 中山11R だけ、予想がオッズよりずっと高く買っている馬(11番と14番)。作戦の買い目が出るレースになる
 const predicted = (r) => {
-  const win = mix(own(r), (i) => 0.4 * Math.sin(i * 2.3 + r.number));
+  const win = mix(own(r), (i) => (raceId(r) === ID && LIKED.includes(i) ? 2 : 0.4 * Math.sin(i * 2.3 + r.number)));
   const top3 = makeMarket(win).prob.top3;
   return win.map((p, i) => ({ num: i + 1, name: nameOf(r, i), win: +p.toFixed(6), top3: +top3[i].toFixed(6) }));
 };
-const expected = (r, shift = 0) => evaluate(
+const inputs = (r, shift = 0) => [
   predicted(r).map(({ num, win, top3 }) => ({ num, frame: null, win, top2: null, top3 })), parseOdds(oddsRecords(r, marketOf(r, shift).odds), r).odds,
-).bets.filter((b) => b.ev >= 1);
+];
+const expected = (r, shift) => evaluate(...inputs(r, shift)).bets.filter((b) => b.ev >= 1);
+/** 作戦の買い目。画面と同じ順に「券種:組み合わせ 金額」。 */
+const planned = (r, shift, payout = 3000) => {
+  const [horses, odds] = inputs(r, shift);
+  return planRace(horses, odds, { discount: evaluate(horses, odds).discount, payout });
+};
 const points = (bets) => bets.length.toLocaleString('ja-JP');
 
 const posts = [[9, '阪神', '202609050712'], [6, '中山', '202606050712']].map(([track, name, id]) => ({
@@ -88,7 +96,7 @@ async function pass(seconds) {
     for (let n = 0; waiting.size && n < 500; n++) await new Promise((resolve) => { setTimeout(resolve, 3); });
   }
 }
-async function open({ viewport = { width: 390, height: 700 } } = {}) {
+async function open({ viewport = { width: 390, height: 700 }, at = NOW } = {}) {
   await page?.context().close(); // 前のテストの画面が裏で動き続けないように
   errors = [];
   const context = await browser.newContext({ viewport, locale: 'ja-JP', timezoneId: 'America/New_York' }); // 端末の時差に影響されないこと
@@ -100,7 +108,7 @@ async function open({ viewport = { width: 390, height: 700 } } = {}) {
   page.on('request', (r) => mine.add(r));
   for (const end of ['requestfinished', 'requestfailed']) page.on(end, (r) => mine.delete(r));
   page.on('console', (m) => { if (m.type() === 'error' && !/status of (404|502)/.test(m.text())) errors.push(m.text()); });
-  await page.clock.install({ time: NOW });
+  await page.clock.install({ time: at });
   await page.goto(pc.url);
 }
 /** 開いて、中山11R を選ぶところまで。 */
@@ -134,7 +142,7 @@ test('開くだけで、きょうの全予想を読み、次のレースの買�
   assert.match(await text('#odds-time'), /オッズ\s*14:59\s*時点/);
   const want = expected(race(9, 11));
   assert.equal(await text('#bets .summary'), `全5,374点を計算し、条件に合うのは ${points(want)}点`);
-  await page.selectOption('#bets select >> nth=2', 'ev');
+  await page.selectOption('.filters select >> nth=2', 'ev');
   const best = want.sort((a, b) => b.ev - a.ev)[0];
   const row = page.locator('.bet').first();
   assert.equal(await row.locator('button').getAttribute('data-bet'), `${raceId(race(9, 11))}:${best.type}:${best.key}`);
@@ -158,11 +166,12 @@ test('ほかのレースも裏で調べ、全レースの買い目を 1 つの�
   const left = [race(9, 11), race(6, 11), race(6, 12), race(9, 12)];
   const wants = left.map((r) => expected(r));
   const total = points(wants.flat());
+  const picks = left.map((r) => planned(r).picks.length);
   assert.deepEqual(await page.locator('[aria-label=レース] .chip').allTextContents(),
-    [`全レース${total}`, ...['阪神11R15:30', '中山11R15:45', '中山12R16:10', '阪神12R16:10'].map((label, i) => label + points(wants[i]))]);
+    [`全レース${picks.reduce((a, b) => a + b)}点`, ...['阪神11R15:30', '中山11R15:45', '中山12R16:10', '阪神12R16:10'].map((label, i) => label + (picks[i] ? `${picks[i]}点` : '見送り'))]);
   await page.click('text=全レース');
   assert.equal(await text('#bets .summary'), `これから発走する4レースの全21,496点を計算し、条件に合うのは ${total}点(オッズは 14:59 時点)`);
-  await page.selectOption('#bets select >> nth=2', 'ev');
+  await page.selectOption('.filters select >> nth=2', 'ev');
   const best = left.flatMap((r, i) => wants[i].map((b) => [r, b])).sort((a, b) => b[1].ev - a[1].ev)[0];
   const row = page.locator('.bet').first();
   assert.equal(await row.locator('button').getAttribute('data-bet'), `${raceId(best[0])}:${best[1].type}:${best[1].key}`);
@@ -171,6 +180,41 @@ test('ほかのレースも裏で調べ、全レースの買い目を 1 つの�
   await until('#race', `${best[0].track === 6 ? '中山' : '阪神'}${best[0].number}R`);
   assert.match(await text('#bets .summary'), /^全5,374点/);
   assert.ok(site.requests.every((x) => !x.includes(raceId(race(6, 9)))), '発走済みのレースは調べない');
+  assert.deepEqual(errors, []);
+});
+
+test('作戦の買い目: 金額と見送りの線を出す。発走 6 分前に「買いどき」となり、発走後は最後の買い目を残す', options, async () => {
+  const r = race(6, 11);
+  const minute = 60_000;
+  const wanted = (payout) => planned(r, 0, payout).picks.map((b) => [TYPES[b.type].label, b.key, `${b.stake.toLocaleString('ja-JP')}円`]);
+  const shown = () => page.locator('.picks li').evaluateAll((rows) => rows.map((row) => [
+    row.querySelector('.type').textContent, [...row.querySelectorAll('.combo .n')].map((n) => n.textContent).join('-'), row.querySelector('.stake').textContent]));
+  assert.ok(wanted().length >= 2);
+  await open({ at: NOW + 38 * minute });
+  await until('.plan h2', '作戦の買い目仮');
+  assert.equal(await text('#race'), '中山11R');
+  assert.match(await text('.plan p'), /買うのは15:39を過ぎてから/);
+  assert.deepEqual(await shown(), wanted());
+  const [first] = planned(r).picks;
+  assert.match(await page.locator('.picks li').first().innerText(), new RegExp(`${first.odds.toFixed(1)}倍。${first.limit.toFixed(1)}倍を切ったら見送り`));
+  await page.selectOption('.plan select', '10000');
+  assert.deepEqual(await shown(), wanted(10000), '払戻の目安を変えると、金額も変わる');
+  await pass(80);
+  await until('.plan h2', '買いどき');
+  assert.match(await text('.plan p'), /15:43まで/);
+  await page.click('text=全レース');
+  assert.deepEqual(await page.locator('.plan h3').allInnerTexts().then((x) => x.map((t) => t.replace(/\s+/g, ' '))), ['中山11R(15:45発走) 買いどき']);
+  assert.equal(await text('.plan .skip'), '見送り: 中山12R、阪神12R');
+  assert.deepEqual(await shown(), wanted(10000));
+
+  await open({ at: NOW + 43.5 * minute });
+  await until('.plan h2', '締切まぎわ');
+  const last = await shown();
+  site.shift = 0.4;
+  site.kind = '4'; // 確定オッズ
+  await pass(110);
+  await until('.plan h2', '発走済み');
+  assert.deepEqual(await shown(), last, '確定したオッズで選び直さない');
   assert.deepEqual(errors, []);
 });
 

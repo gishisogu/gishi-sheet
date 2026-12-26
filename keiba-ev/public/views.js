@@ -1,10 +1,11 @@
 // 画面の描画。計算や通信はせず、state を受け取って表示し、操作は actions に渡す。
 
 import {
-  EV_STEPS, PROB_STEPS, SORTS, betId, countBets, dateLabel, direction, inOrder, isFresh, isOver, newlyMatched, nextRace, oddsClock, oddsState, pickBets, startOf, todayJst,
+  EV_STEPS, PROB_STEPS, SORTS, betId, clockJst, dateLabel, direction, inOrder, isFresh, isOver, newlyMatched, nextRace, oddsClock, oddsState, pickBets, startOf, todayJst,
 } from './lib/board.js';
 import { TYPES, TYPE_KEYS } from './lib/engine.js';
 import { comma, formatDuration, formatEv, formatOdds, formatOnce, formatProb, formatRange } from './lib/format.js';
+import { DECIDE, LAST, needOf, phaseOf } from './lib/plan.js';
 import { FIELDS } from './lib/prediction.js';
 import { TRACKS, raceId, raceLabel, sameRace } from './lib/race.js';
 
@@ -117,6 +118,74 @@ function choice(label, options, value, onchange) {
   return h('label', null, label, select);
 }
 
+/* 作戦の買い目 */
+
+const PAYOUTS = [1000, 2000, 3000, 5000, 10000, 20000, 30000, 50000, 100000];
+const PHASES = { before: '仮', now: '買いどき', last: '締切まぎわ', over: '発走済み' };
+const phaseLabel = (phase) => h('span', { className: `phase ${phase}` }, PHASES[phase]);
+/** レースの横に出す短い結果。 */
+const planLabel = (board) => (!board ? '…' : !board.plan ? '–' : board.plan.picks.length ? `${board.plan.picks.length}点` : '見送り');
+
+function whenToBuy(start, phase) {
+  if (phase === 'now') return `買うなら、いまから${clockJst(start - LAST)}までです。過ぎると締め切りに間に合わないことがあります。`;
+  if (phase === 'last') return 'まもなく締め切りです。';
+  if (phase === 'over') return '発走前に、最後に出した買い目です。';
+  return `オッズが動くので、まだ仮の買い目です。買うのは${start ? clockJst(start - DECIDE) : '発走6分前'}を過ぎてからにしてください。`;
+}
+
+function whySkip({ close, top, near }) {
+  if (close) return `見送り。1位の馬でも勝率 ${formatProb(top)}で、どれが勝つか読めないレースです。`;
+  const best = near && `いちばん近い${TYPES[near.type].label} ${near.key}で期待値 ${formatEv(near.ev)}(${formatEv(needOf(near.type).enter)}から買い)。`;
+  return `見送り。条件に合う馬券がありません。${best || ''}`;
+}
+
+function pickList(source) {
+  const names = namesOf(source);
+  const frames = framesOf(source);
+  return h('ul', { className: 'picks' }, source.plan.picks.map((pick) => h('li', null,
+    h('span', { className: 'what' }, h('span', { className: 'type' }, TYPES[pick.type].label), combo(pick, frames),
+      pick.type !== 'bracket' && h('span', { className: 'who' }, pick.nums.map((n) => names.get(n) ?? n).join(' - '))),
+    h('b', { className: 'stake' }, `${comma(pick.stake)}円`),
+    h('small', null, `いま${TYPES[pick.type].range ? '下限' : ''}${formatOdds(pick.odds)}倍。${formatOdds(pick.limit)}倍を切ったら見送り`),
+    h('small', { className: 'value' }, `期待値 ${formatEv(pick.ev)}`))));
+}
+
+/** 作戦の買い目の欄。金額の選択は、更新のたびに閉じてしまわないよう作り直さない。 */
+function planPanel(actions, state) {
+  const body = h('div');
+  const payout = choice('1点が当たったときの払戻の目安', PAYOUTS.map((v) => [v, `約${comma(v)}円`]), state.settings.payout, (v) => actions.setSetting({ payout: +v }));
+  const panel = h('section', { className: 'plan', 'aria-label': '作戦の買い目' }, body, payout,
+    h('p', null, 'AI「ゆま」と「松風」の公開された買い方をもとに選んでいます。期待値は、予想とオッズの見立てを半分ずつ使う控えめな計算なので、下の一覧より低く出ます。'));
+  const sumOf = (plans) => {
+    const picks = plans.flatMap((p) => p.picks);
+    return h('p', { className: 'sum' }, `${picks.length}点・合計 `, h('b', null, `${comma(plans.reduce((n, p) => n + p.total, 0))}円`));
+  };
+
+  function draw({ cards, scope }, sources, now = Date.now()) {
+    const list = sources.filter((x) => x.plan);
+    panel.hidden = !list.length;
+    if (panel.hidden) return;
+    const phaseIn = (x) => phaseOf(startOf(x.race, cards), now);
+    if (scope === 'race') {
+      const [source] = list;
+      const { plan } = source;
+      const phase = phaseIn(source);
+      body.replaceChildren(h('h2', null, '作戦の買い目', phaseLabel(phase)), ...(plan.picks.length
+        ? [h('p', null, whenToBuy(startOf(source.race, cards), phase)), pickList(source), sumOf([plan])]
+        : [h('p', null, whySkip(plan))]));
+      return;
+    }
+    const buy = list.filter((x) => x.plan.picks.length);
+    const skip = list.filter((x) => !x.plan.picks.length);
+    body.replaceChildren(h('h2', null, '作戦の買い目'),
+      h('p', null, `発走6分前から2分前まで「${PHASES.now}」と出ます。それまでは仮の買い目です。`),
+      buy.length ? sumOf(buy.map((x) => x.plan)) : h('p', null, 'いまのところ、条件に合う馬券はありません。'),
+      ...buy.flatMap((x) => [h('h3', null, button(startLabel(x.race, cards), () => actions.chooseRace(x.race), 'link'), phaseLabel(phaseIn(x))), pickList(x)]),
+      skip.length ? h('p', { className: 'skip' }, `見送り: ${skip.map((x) => raceLabel(x.race)).join('、')}`) : '');
+  }
+  return { panel, draw };
+}
+
 export function betsView(root, actions, state) {
   const races = h('div', { className: 'chips', role: 'group', 'aria-label': 'レース' });
   const chips = h('div', { className: 'chips', role: 'group', 'aria-label': '券種' });
@@ -139,7 +208,9 @@ export function betsView(root, actions, state) {
     h('thead', null, h('tr', null, ['買い目', 'オッズ', '的中率', '期待値'].map((t) => h('th', { scope: 'col' }, t)))), body);
   const more = button('もっと見る', () => { shown += PAGE; draw(); }, 'button more');
   const empty = h('div', { className: 'empty' });
-  root.append(races, chips, filters, summary, table, more, empty);
+  const plan = planPanel(actions, state);
+  const title = h('h2', { className: 'title' }, '期待値の一覧');
+  root.append(races, plan.panel, title, chips, filters, summary, table, more, empty);
 
   let shown = PAGE;
   let current = state;
@@ -148,18 +219,17 @@ export function betsView(root, actions, state) {
 
   /** 上に並べるレース: これから発走するものと、いま見ているもの。 */
   function drawRaces(boards) {
-    const { race, scope, cards, settings: s } = current;
+    const { race, scope, cards } = current;
     const date = race?.date;
     const list = current.races.filter((r) => r.date === date && (sameRace(r, race) || !isOver(r, cards)));
     races.hidden = list.length < 2;
     if (races.hidden) return;
     const left = races.scrollLeft;
-    const count = (...found) => comma(found.reduce((n, x) => n + countBets(x.bets, s), 0));
-    const all = button(['全レース', h('b', null, count(...boards))], () => { shown = PAGE; actions.showAll(); }, 'chip');
+    const all = button(['全レース', h('b', null, `${boards.reduce((n, x) => n + (x.plan?.picks.length ?? 0), 0)}点`)], () => { shown = PAGE; actions.showAll(); }, 'chip');
     press(all, scope === 'all');
     races.replaceChildren(all, ...list.map((r) => {
       const board = boards.find((x) => sameRace(x.race, r)) ?? (sameRace(r, race) ? current.boards.get(raceId(r)) : null);
-      const chip = button([raceLabel(r), h('small', null, cards[raceId(r)]?.info?.start ?? ''), h('b', null, board ? count(board) : '…')], () => actions.chooseRace(r), 'chip');
+      const chip = button([raceLabel(r), h('small', null, cards[raceId(r)]?.info?.start ?? ''), h('b', { className: board?.plan?.picks.length ? '' : 'zero' }, planLabel(board))], () => actions.chooseRace(r), 'chip');
       press(chip, scope === 'race' && sameRace(r, race));
       return chip;
     }));
@@ -197,7 +267,8 @@ export function betsView(root, actions, state) {
     drawRaces(upcoming);
     const here = current.race && current.boards.get(raceId(current.race));
     const sources = all ? upcoming : result && here ? [here] : [];
-    for (const el of [chips, filters, summary, table, more]) el.hidden = !sources.length;
+    plan.draw(current, sources);
+    for (const el of [title, chips, filters, summary, table, more]) el.hidden = !sources.length;
     empty.hidden = true;
     if (!sources.length) {
       body.replaceChildren();
@@ -499,6 +570,8 @@ export function settingsView(root, actions, state) {
       '期待値は「予想の的中率 × いまのオッズ」。100%なら賭けた額と同じだけ戻る計算です。',
       '期待値が正しいかどうかは予想の正確さしだいです。予想が実際より強気なら、期待値も実際より高く出ます。',
       'オッズは締切まで動きます。買う直前に、その馬券の「見送りの目安」を下回っていないか確かめてください。',
+      '作戦の買い目は、次の決まりで選びます。的中率は予想とオッズの中間とみなし、当たる見込みが4%以上のものだけ。単勝・枠連・馬連・3連複は期待値110%以上、複勝・ワイドは下限のオッズで100%以上。1位の勝率が15%以下のレースは見送り。金額は、どれが当たっても同じくらい戻るように決め、1レースに使うのは払戻の目安の半分までです。',
+      '期待値が100%を超える買い目を選んでいても、もうかるとは限りません。予想の正確さしだいで、当たらない日や負け続ける週もあります。',
       'おすすめ順は、期待値の高さと当たりやすさの両方で並べます(ケリー基準の資金成長率)。期待値だけで並べると、めったに当たらない大穴が上に来ます。',
     ].map((t) => h('li', null, t)))));
   return (next) => {
@@ -522,7 +595,7 @@ export function pickerView(actions) {
   dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
 
   function draw(state, note) {
-    const { cards, predictions, boards, race: current, settings } = state;
+    const { cards, predictions, boards, race: current } = state;
     const today = todayJst();
     const races = new Map([...Object.values(cards).map((c) => c.race), ...state.races].filter((r) => r.date >= today).map((r) => [raceId(r), r]));
     const groups = new Map();
@@ -533,7 +606,9 @@ export function pickerView(actions) {
     const right = (id) => {
       if (cards[id]?.cancelled) return '中止';
       if (!predictions[id]) return '予想なし';
-      return boards.has(id) && isFresh(boards.get(id)) ? h('b', null, `${comma(countBets(boards.get(id).bets, settings))}点`) : '予想あり';
+      const board = boards.get(id);
+      if (!board?.plan || !isFresh(board)) return '予想あり';
+      return board.plan.picks.length ? h('b', null, `買い目${planLabel(board)}`) : planLabel(board);
     };
     list.replaceChildren(...[note].filter(Boolean), ...[...groups].map(([title, items]) => h('div', { className: 'meeting' }, h('h3', null, title),
       items.map((race) => {

@@ -8,6 +8,7 @@ import {
 import { STERN4, evaluate } from './lib/engine.js';
 import { decodeHtml } from './lib/html.js';
 import { parseDay, parseOdds } from './lib/jv.js';
+import { HOLD, phaseOf, planRace } from './lib/plan.js';
 import { FIELDS, check, findPosts, readPrediction } from './lib/prediction.js';
 import { TRACKS, parseRaceId, raceId, raceLabel, sameRace } from './lib/race.js';
 import { alertsView, betsView, headerView, oddsView, pickerView, predictionView, settingsView } from './views.js';
@@ -16,7 +17,7 @@ const STORE = 'keiba-ev';
 const SITE = 'https://aikeiba-blog.com/'; // 予想を探すサイト
 const RETRY_SECONDS = 20;
 const DEFAULTS = {
-  interval: 30, minEv: 1, minProb: 0, sort: 'growth', rangeOdds: 'expected', discount: 'auto', marketWeight: 0, keepAwake: false,
+  payout: 3000, interval: 30, minEv: 1, minProb: 0, sort: 'growth', rangeOdds: 'expected', discount: 'auto', marketWeight: 0, keepAwake: false,
 };
 const DISCOUNTS = { auto: undefined, stern: STERN4, none: { lambda: 1, tau: 1 } };
 
@@ -161,10 +162,23 @@ function calculate(prediction, snapshot) {
 
 const due = new Map(); // 裏で次に調べてよい時刻
 
+/** 作戦の買い目。買い始める前から締切までは、出した買い目をなるべく変えない。発走したら、最後に出したものを残す。 */
+function decide(race, snapshot, { matched, result }) {
+  const old = state.boards.get(raceId(race))?.plan ?? null;
+  const start = startOf(race, state.cards);
+  if (phaseOf(start) === 'over' || oddsState(snapshot) === 'final') return old;
+  if (!result || state.cards[raceId(race)]?.cancelled) return null;
+  const { payout } = state.settings;
+  const hold = start && start - Date.now() < HOLD && old?.payout === payout;
+  return planRace(matched.horses, snapshot.odds, { discount: result.discount, payout, kept: hold ? old.picks : [] });
+}
+
 /** レースごとの計算結果を覚える。画面で選べるいちばん低い期待値にも届かない馬券は、一覧に出ないので捨てる。 */
-function remember(race, snapshot, at, { matched, result }) {
+function remember(race, snapshot, at, calculated) {
+  const { matched, result } = calculated;
   state.boards.set(raceId(race), {
-    race, snapshot, at, matched, total: result?.total ?? 0, bets: result?.bets.filter((b) => b.ev >= EV_STEPS[0]) ?? [],
+    race, snapshot, at, matched, plan: decide(race, snapshot, calculated),
+    total: result?.total ?? 0, bets: result?.bets.filter((b) => b.ev >= EV_STEPS[0]) ?? [],
   });
   due.set(raceId(race), at + scanDelay(race, state.cards));
 }
@@ -248,9 +262,16 @@ async function scan() {
   render();
 }
 
+let phases = '';
+
 function tick() {
   const now = Date.now();
   header.tick(state, now);
+  const current = state.races.map((r) => phaseOf(startOf(r, state.cards), now)).join();
+  if (current !== phases) { // 「買いどき」などは、オッズが変わらなくても時刻で変わる
+    phases = current;
+    render();
+  }
   if (document.visibilityState !== 'visible' || state.loading) return;
   if (state.nextAt && now >= state.nextAt) refresh();
   else if (!scanning && now >= scanAt && state.snapshot && !state.error) scan();
@@ -390,7 +411,7 @@ const actions = {
     Object.assign(state.settings, change);
     if ('interval' in change && (state.snapshot || state.error)) schedule();
     if ('keepAwake' in change) keepAwake();
-    if ('rangeOdds' in change || 'discount' in change || 'marketWeight' in change) recompute();
+    if (['rangeOdds', 'discount', 'marketWeight', 'payout'].some((name) => name in change)) recompute();
     else {
       save();
       render();

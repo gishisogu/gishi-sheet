@@ -16,7 +16,6 @@ export const PROB_STEPS = [0, 0.001, 0.005, 0.01, 0.03, 0.05, 0.1, 0.2];
 
 export const betId = (b) => `${b.type}:${b.key}`;
 const fits = (bet, { minEv = 1, minProb = 0 }) => bet.ev >= minEv && bet.prob >= minProb;
-export const countBets = (bets, settings) => bets.reduce((n, b) => n + fits(b, settings), 0);
 
 /**
  * 期待値と的中率の条件に合う馬券を選び、券種ごとの点数も数える。

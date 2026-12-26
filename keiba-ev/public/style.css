@@ -14,6 +14,7 @@
   --tint: #ebf0ec;
   --go: #07683a;
   --go-bg: #dcf3e5;
+  --mark: #7c8e84;
   --warn: #704700;
   --warn-bg: #fff1cf;
   --bad: #9c1f24;
@@ -31,6 +32,7 @@
     --tint: #1e2924;
     --go: #6bdb9f;
     --go-bg: #143625;
+    --mark: #70837a;
     --warn: #ffd27a;
     --warn-bg: #392b0b;
     --bad: #ffb3b0;
@@ -105,6 +107,7 @@ a { color: inherit; }
 .note { padding: 10px var(--pad); font-size: 13px; background: var(--warn-bg); color: var(--warn); }
 .note + .note { border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
 .note.bad { background: var(--bad-bg); color: var(--bad); }
+.note.good { background: var(--go-bg); color: var(--go); }
 .note .button { margin: 8px 0 2px; color: var(--ink); }
 
 /* ---- 画面 ---- */
@@ -148,20 +151,21 @@ select, input, textarea {
 .summary { padding: 0 var(--pad) 8px; font-size: 13px; color: var(--dim); }
 .summary b { color: var(--ink); }
 
-/* ---- 設定判別 ---- */
-.plan { margin-bottom: 20px; padding: 12px var(--pad) 14px; background: var(--card); border-block: 1px solid var(--line); }
-.plan h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 4px; }
-.plan p { font-size: 13px; color: var(--dim); }
-.plan label { display: block; margin: 14px 0 0; font-size: 13px; color: var(--dim); }
-.plan select { width: auto; min-width: 150px; margin-left: 8px; }
+/* ---- 直前モデルと設定判別 ---- */
+.panel { margin-bottom: 20px; padding: 12px var(--pad) 14px; background: var(--card); border-block: 1px solid var(--line); }
+.panel h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 4px; }
+.panel p { font-size: 13px; color: var(--dim); }
+.panel label { display: block; margin: 14px 0 0; font-size: 13px; color: var(--dim); }
+.panel select { width: auto; min-width: 150px; margin-left: 8px; }
 .grade { flex: none; min-width: 52px; padding: 2px 8px; border-radius: 4px; font-size: 14px; line-height: 1.5; text-align: center; background: var(--tint); color: var(--dim); }
 .grade:is(.g4, .g5) { color: var(--ink); }
 .grade.g6 { background: var(--go); color: var(--card); }
-.plan h2 .grade { font-size: 19px; }
+.panel h2 .grade { font-size: 19px; }
 .plan .rate { font-size: 13px; font-weight: 400; color: var(--dim); }
 .plan .rate b { font-size: 19px; color: var(--ink); }
 .phase { flex: none; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 700; line-height: 1.4; background: var(--tint); color: var(--dim); }
 .phase.now { background: var(--ink); color: var(--card); }
+.phase.ready { box-shadow: inset 0 0 0 1.5px var(--ink); color: var(--ink); }
 .phase.last { background: var(--warn-bg); color: var(--warn); }
 .picks { margin: 8px 0 0; padding: 0; list-style: none; }
 .picks li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 9px 0; border-top: 1px solid var(--line); }
@@ -172,11 +176,33 @@ select, input, textarea {
 .picks .value { text-align: right; }
 .picks.paper .stake { font-weight: 400; color: var(--dim); }
 .picks li.won { margin: 0 calc(-1 * var(--pad)); padding-inline: var(--pad); background: var(--go-bg); }
-.plan .sum { padding-top: 9px; border-top: 1px solid var(--line); }
+.panel .sum { padding-top: 9px; border-top: 1px solid var(--line); }
 .sum b { margin-left: 2px; font-size: 16px; color: var(--ink); }
+.picks i { font-style: normal; font-size: 12px; color: var(--dim); }
+.field { margin: 12px 0 0; padding: 0; list-style: none; }
+.field li { display: grid; grid-template-columns: 16px 25px minmax(0, 1fr) auto 62px; align-items: center; gap: 4px 7px; padding: 7px 0 8px; border-top: 1px solid var(--line); }
+.field .head { grid-template-columns: minmax(0, 1fr) auto 62px; padding: 0 0 4px; border: 0; font-size: 12px; color: var(--dim); }
+.field .head span:last-child, .field .ev, .field small { text-align: right; }
+.field .mark { font-size: 14px; text-align: center; }
+.field .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.field .price { font-size: 14px; }
+.field .ev { font-size: 15px; white-space: nowrap; }
+.field small { font-size: 12px; color: var(--dim); }
+.bar { grid-column: 1 / 5; position: relative; height: 8px; border-radius: 0 4px 4px 0; background: var(--tint); }
+.bar i { position: absolute; inset: 0 auto 0 0; border-radius: 0 4px 4px 0; background: var(--mark); }
+.field .star .bar i { background: var(--go); }
+.bar u { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--ink); box-shadow: 0 0 0 1px var(--card); }
+.field + .button { margin-top: 8px; }
+.panel .legend { margin-top: 10px; font-size: 12px; }
+.money { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.money label { margin: 0; }
+.money :is(input, select) { width: 100%; min-width: 0; margin: 4px 0 0; }
+.money input { text-align: right; font-weight: 700; }
+.money p { grid-column: 1 / -1; font-size: 12px; }
 .ranking { margin: 8px 0 0; padding: 0; list-style: none; }
 .rank { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 88px; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; }
 .rank small { margin-left: 6px; font-size: 13px; color: var(--dim); }
+.rank .horses { display: block; margin: 0; }
 .rank .phase { justify-self: end; }
 .title { padding: 0 var(--pad); }
 .title h2 { margin: 0; }
@@ -306,9 +332,13 @@ textarea { min-height: 96px; line-height: 1.4; }
 .record th:first-child { padding-left: var(--pad); text-align: left; }
 .record thead th { font-size: 12px; font-weight: 400; color: var(--dim); }
 .record tbody th { font-weight: 400; }
-.record tbody :is(tr:first-child, tr:last-child) :is(th, td) { font-weight: 700; }
+.grades .record tbody tr:last-child :is(th, td), .record tbody tr:first-child :is(th, td) { font-weight: 700; }
 .record td.ev { font-size: 15px; }
-.scroll + .block { margin-top: 20px; }
+.scroll + .block, details { margin-top: 20px; }
+.block + .scroll { margin-top: -8px; }
+summary { padding: 12px var(--pad); background: var(--card); border-block: 1px solid var(--line); font-weight: 700; cursor: pointer; }
+details[open] summary { margin-bottom: 14px; }
+.foot { margin-top: 20px; }
 .block h3 { margin: 0 0 4px; font-size: 15px; }
 .results { margin: 0; padding: 0; list-style: none; }
 .results li { display: grid; grid-template-columns: minmax(0, 1fr) auto 76px 86px; align-items: center; gap: 10px; min-height: 38px; border-top: 1px solid var(--line); font-size: 14px; }

@@ -3,23 +3,27 @@
 
 import {
   EV_STEPS, betId, dayAfter, inOrder, isOver, keepLastGood, matchHorses, nextDelay, nextRace, nextToScan, noticesOf, oddsState, scanDelay, startOf,
-  todayJst,
+  titleOf, todayJst,
 } from './lib/board.js';
+import { fundsNow, stakesFor } from './lib/bankroll.js';
 import { STERN4, evaluate } from './lib/engine.js';
 import { decodeHtml } from './lib/html.js';
 import { parseDay, parseOdds } from './lib/jv.js';
-import { entryOf, judge, planOf, trim } from './lib/ledger.js';
+import { entryOf, judge, judgeLive, planOf, trim } from './lib/ledger.js';
+import { DECIDE, READY, liveEntry, liveModel, slipsOf } from './lib/live.js';
 import { BUY, phaseOf, planRace, stakeFor } from './lib/plan.js';
 import { FIELDS, check, findPosts, readPrediction } from './lib/prediction.js';
 import { TRACKS, parseRaceId, raceId, raceLabel, sameRace } from './lib/race.js';
 import { alertsView, betsView, headerView, oddsView, pickerView, predictionView, recordView, settingsView } from './views.js';
 
 const STORE = 'keiba-ev';
-const RECORDS = 'keiba-ev-records'; // 成績の記録
+const RECORDS = 'keiba-ev-records'; // 枠連の成績の記録
+const LIVES = 'keiba-ev-live'; // 直前モデルの成績の記録
 const SITE = 'https://aikeiba-blog.com/'; // 予想を探すサイト
 const RETRY_SECONDS = 20;
 const DEFAULTS = {
   payout: 3000, interval: 30, minEv: 1, minProb: 0, sort: 'growth', rangeOdds: 'expected', discount: 'auto', marketWeight: 0, keepAwake: false,
+  funds: 100_000, fundsAt: 0, pace: 'normal', // 直前モデルの資金(fundsAt に書き込んだ額)と賭け方
 };
 const DISCOUNTS = { auto: undefined, stern: STERN4, none: { lambda: 1, tau: 1 } };
 
@@ -43,7 +47,8 @@ const state = {
   waiting: null, // どのレースのものか決まっていない予想
   predictionVersion: 0,
   cards: {}, // レースごとの出馬表(確定したレースは払戻も)
-  records: readStore(RECORDS), // レースごとの、発走前に決めた買い目と結果
+  records: readStore(RECORDS), // レースごとの、発走前に決めた枠連と結果
+  lives: readStore(LIVES), // レースごとの、発走前に決めた直前モデルの買い目と結果
   race: null,
   scope: 'race', // 買い目を 1 レース分見るか(race)、全レース分見るか(all)
   type: 'all',
@@ -81,8 +86,10 @@ function save() {
 }
 function saveRecords() {
   state.records = trim(state.records);
+  state.lives = trim(state.lives);
   try {
     localStorage.setItem(RECORDS, JSON.stringify(state.records));
+    localStorage.setItem(LIVES, JSON.stringify(state.lives));
   } catch { /* 同上 */ }
 }
 
@@ -143,12 +150,14 @@ async function loadDay(date) {
 /** 払戻の出たレースを答え合わせする。中止になったレースは記録から外す。 */
 function checkResults() {
   let changed = false;
-  for (const [id, entry] of Object.entries(state.records)) {
-    const card = state.cards[id];
-    if (entry.result || !(card?.payouts || card?.cancelled)) continue;
-    if (card.cancelled) delete state.records[id];
-    else entry.result = judge(entry, card.payouts);
-    changed = true;
+  for (const [records, check] of [[state.records, judge], [state.lives, judgeLive]]) {
+    for (const [id, entry] of Object.entries(records)) {
+      const card = state.cards[id];
+      if (entry.result || !(card?.payouts || card?.cancelled)) continue;
+      if (card.cancelled) delete records[id];
+      else entry.result = check(entry, card.payouts);
+      changed = true;
+    }
   }
   if (!changed) return;
   saveRecords();
@@ -156,7 +165,7 @@ function checkResults() {
 }
 
 /** 結果待ちのレースがある日。払戻が届くのは確定してから 1 週間ほど。 */
-const waitingDays = (now = Date.now()) => [...new Set(Object.entries(state.records)
+const waitingDays = (now = Date.now()) => [...new Set([...Object.entries(state.records), ...Object.entries(state.lives)]
   .filter(([, x]) => !x.result && now - x.at > 12 * 60_000 && now - x.at < 7 * 86400_000).map(([id]) => id.slice(0, 8)))];
 
 async function loadOdds(race) {
@@ -202,7 +211,7 @@ function decide(race, snapshot, at, { result }) {
   const card = state.cards[id];
   if (card?.cancelled) return null;
   const { payout } = state.settings;
-  if (card?.info?.course?.startsWith('障害')) return { grade: null, picks: [], payout, jump: true };
+  if (isJump(card)) return { grade: null, picks: [], payout, jump: true };
   const out = snapshot.horses.filter((x) => x.scratched).length;
   // 決めたあとで除外の馬が出ると、枠連の割が大きく変わる。まだ間に合い、買うと決めていなかったレースなら決め直す
   const stale = entry && phase === 'now' && entry.grade < BUY && out > (entry.out ?? 0);
@@ -216,11 +225,48 @@ function decide(race, snapshot, at, { result }) {
   return plan;
 }
 
+const isJump = (card) => Boolean(card?.info?.course?.startsWith('障害'));
+
+/** 直前モデル。予想が無いレースと、別のレースの予想らしいときは、オッズだけで計算する。 */
+const modelOf = (race, snapshot, matched) => liveModel(matched && !matched.blocked ? matched.horses : snapshot.horses, snapshot.odds, { jump: isJump(state.cards[raceId(race)]) });
+
+/** 直前モデルの買い目。発走 3 分前を過ぎて最初に届いたオッズ(at に取得)で決めて記録し、あとは見積もりだけを直す。発走したら、最後のものを残す。 */
+function decideLive(race, snapshot, at, matched) {
+  const id = raceId(race);
+  const start = startOf(race, state.cards);
+  const phase = phaseOf(start, Date.now(), DECIDE);
+  const closed = phase === 'over' || oddsState(snapshot) === 'final';
+  const last = state.boards.get(id)?.live;
+  if (closed && last) return state.lives[id] ? last : { ...last, slips: [] };
+  const live = state.cards[id]?.cancelled ? null : modelOf(race, snapshot, matched);
+  if (!live) return null;
+  const { settings } = state;
+  const stakes = stakesFor(fundsNow(settings, state.lives, id), settings.pace);
+  const money = `${settings.fundsAt} ${settings.funds} ${settings.pace}`;
+  let entry = state.lives[id];
+  if (!entry && !closed && !live.skip && phase !== 'before' && phaseOf(start, at, DECIDE) !== 'before' && oddsState(snapshot) === 'live') {
+    entry = { ...liveEntry(live, slipsOf(live, stakes), Date.now()), money };
+    state.lives[id] = entry;
+    saveRecords();
+  } else if (entry && !closed && entry.money !== money) { // 資金や賭け方を変えたら、決めたあとでも、馬はそのままで金額だけは直す
+    const kept = new Map(entry.slips.filter((x) => x.type === 'place').map((x) => [x.num, x]));
+    const slips = slipsOf({ rows: live.rows.map((x) => ({ ...x, star: kept.has(x.num) && Boolean(x.pay) })) }, stakes);
+    Object.assign(entry, { at: Date.now(), money, slips: slips.map((x) => (x.type === 'place' ? { ...kept.get(x.num), stake: x.stake } : x)) });
+    saveRecords();
+  }
+  const now = new Map(live.rows.map((x) => [x.num, x]));
+  const latest = (slip) => {
+    const x = !closed && slip.type === 'place' && now.get(slip.num);
+    return x?.pay ? { ...slip, low: x.low, high: x.high, pay: x.pay, place: x.place, ev: x.ev } : slip;
+  };
+  return { ...live, slips: entry ? entry.slips.map(latest) : closed ? [] : slipsOf(live, stakes) };
+}
+
 /** レースごとの計算結果を覚える。画面で選べるいちばん低い期待値にも届かない馬券は、一覧に出ないので捨てる。 */
 function remember(race, snapshot, at, calculated) {
   const { matched, result } = calculated;
   state.boards.set(raceId(race), {
-    race, snapshot, at, matched, plan: decide(race, snapshot, at, calculated),
+    race, snapshot, at, matched, plan: decide(race, snapshot, at, calculated), live: decideLive(race, snapshot, at, matched),
     total: result?.total ?? 0, bets: result?.bets.filter((b) => b.ev >= EV_STEPS[0]) ?? [],
   });
   due.set(raceId(race), at + scanDelay(race, state.cards));
@@ -290,7 +336,7 @@ let scanAt = 0;
 async function scan() {
   const others = state.races.filter((r) => !sameRace(r, state.race) && r.date === state.race?.date);
   const race = nextToScan(others, due, state.cards);
-  if (!race) return;
+  if (!race) return checkEnds();
   scanning = true;
   const id = raceId(race);
   try {
@@ -306,6 +352,27 @@ async function scan() {
   if (isHidden()) scan(); // 裏に回ったタブでは時計が 1 分に 1 回しか進まないので、続けて調べる
 }
 
+const endsAt = new Map(); // 最終オッズを次に取りに行ってよい時刻
+
+/** 決めた★の期待値が締め切りまでにどれだけ残ったかを、確定した最終オッズで 1 度だけ計算して記録する。 */
+async function checkEnds(now = Date.now()) {
+  const [id, entry] = Object.entries(state.lives).find(([key, x]) => x.slips.length && !x.end && now - x.at > 8 * 60_000 && now - x.at < 5 * 86400_000 && (endsAt.get(key) ?? 0) <= now) ?? [];
+  if (!id) return;
+  scanning = true;
+  endsAt.set(id, now + 300_000);
+  try {
+    const race = parseRaceId(id);
+    const snapshot = await loadOdds(race);
+    const live = oddsState(snapshot) === 'final' && modelOf(race, snapshot, state.predictions[id] && matchHorses(snapshot.horses, state.predictions[id].horses));
+    if (live) {
+      entry.end = entry.slips.filter((x) => x.type === 'place').map((x) => +(live.rows.find((y) => y.num === x.num)?.ev ?? 0).toFixed(4));
+      saveRecords();
+      render();
+    }
+  } catch { /* あとでまた試す */ }
+  scanning = false;
+}
+
 let phases = '';
 let resultsAt = 0;
 const isHidden = () => document.visibilityState !== 'visible';
@@ -313,7 +380,7 @@ const isHidden = () => document.visibilityState !== 'visible';
 function tick() {
   const now = Date.now();
   header.tick(state, now);
-  const current = state.races.map((r) => phaseOf(startOf(r, state.cards), now)).join();
+  const current = state.races.map((r) => startOf(r, state.cards)).map((start) => [phaseOf(start, now), phaseOf(start, now, DECIDE), phaseOf(start, now, READY)]).join();
   if (current !== phases) { // 「買いどき」などは、オッズが変わらなくても時刻で変わる
     phases = current;
     render();
@@ -464,7 +531,7 @@ const actions = {
     Object.assign(state.settings, change);
     if ('interval' in change && (state.snapshot || state.error)) schedule();
     if ('keepAwake' in change) keepAwake();
-    if (['rangeOdds', 'discount', 'marketWeight', 'payout'].some((name) => name in change)) recompute();
+    if (['rangeOdds', 'discount', 'marketWeight', 'payout', 'funds', 'pace'].some((name) => name in change)) recompute();
     else {
       save();
       render();
@@ -536,6 +603,7 @@ const views = [
 
 function render() {
   state.notices = noticesOf(state);
+  document.title = titleOf(state);
   header.update(state);
   header.tick(state, Date.now());
   alertsView(state, actions);

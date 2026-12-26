@@ -1,7 +1,9 @@
 // 画面の裏側の判断。どのレースか、どの予想を当てはめてよいか、どの馬券を見せるか。
 
 import { TYPES, TYPE_KEYS } from './engine.js';
-import { raceId, raceLabel } from './race.js';
+import { READY } from './live.js';
+import { phaseOf } from './plan.js';
+import { raceId, raceLabel, sameRace } from './race.js';
 
 export const SORTS = {
   growth: { label: 'おすすめ順', value: (b) => b.growth },
@@ -78,8 +80,11 @@ export function nextToScan(races, due, cards, now = Date.now()) {
   const at = (r) => due.get(raceId(r)) ?? 0;
   return races.filter((r) => at(r) <= now && !isOver(r, cards, now)).sort((a, b) => at(a) - at(b))[0] ?? null;
 }
-/** 裏で調べ直す間隔。発走 30 分前からは 1 分、それまでは 5 分(JRA-VAN 側の更新が 7〜12 分ごとなので十分)。 */
-export const scanDelay = (race, cards, now = Date.now()) => (begins(race, cards) - now < 30 * 60_000 ? 60_000 : 300_000);
+/** 裏で調べ直す間隔。発走 30 分前からは 1 分、買い目を決める直前は 20 秒、それまでは 5 分(JRA-VAN 側の更新が 7〜12 分ごとなので十分)。 */
+export function scanDelay(race, cards, now = Date.now()) {
+  const left = begins(race, cards) - now;
+  return left < 5 * 60_000 ? 20_000 : left < 30 * 60_000 ? 60_000 : 300_000;
+}
 
 /** 裏で調べたオッズのうち、まとめて見せてよい新しさのもの。更新に失敗し続けたレースや、画面を閉じていた間のものは外す。 */
 export const isFresh = (board, now = Date.now()) => now - board.at < 10 * 60_000;
@@ -171,11 +176,28 @@ function lateLimit({ race, cards }, now) {
   return waiting ? 14 : 5;
 }
 
+/** 直前モデルで★の付いた馬の番号。 */
+export const starsOf = (board) => (board?.live?.slips ?? []).filter((x) => x.type === 'place').map((x) => x.num);
+/** もうすぐ発走する、直前モデルの買い目があるレース(発走順)。 */
+export const starsSoon = ({ boards, cards }, now = Date.now()) => inOrder([...(boards?.values() ?? [])]
+  .filter((x) => starsOf(x).length && isFresh(x, now) && ['now', 'last'].includes(phaseOf(startOf(x.race, cards), now, READY))).map((x) => x.race), cards);
+
+/** ブラウザのタブに出す題名。ほかの作業をしていても、買い目があると分かるように。 */
+export function titleOf(state, now = Date.now()) {
+  const [race] = starsSoon(state, now);
+  return race ? `★${raceLabel(race)} 複勝${starsOf(state.boards.get(raceId(race))).join('・')}` : '期待値ボード';
+}
+
 /** 画面の上に出す注意。古い数字や欠けた数字を、最新のように見せないためのもの。 */
 export function noticesOf(state, now = Date.now()) {
   const { race, snapshot, error, matched, prediction, cards, races } = state;
   const out = [];
   const add = (bad, text, action) => out.push({ bad, text, ...(action && { action }) });
+  if (state.scope !== 'all') {
+    for (const other of starsSoon(state, now).filter((r) => !sameRace(r, race))) {
+      out.push({ good: true, text: `★ ${raceLabel(other)}(${cards[raceId(other)].info.start}発走)に買い目があります。`, action: 'open', race: other });
+    }
+  }
   if (error) {
     add(true, snapshot && Object.keys(snapshot.odds).length
       ? `オッズを更新できていません。いま出ているのは ${oddsClock(state, 'win')} 時点の数字です。${error.message}`

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { after, before, beforeEach, test } from 'node:test';
 import { TYPES, evaluate } from '../public/lib/engine.js';
 import { parseOdds } from '../public/lib/jv.js';
+import { liveModel } from '../public/lib/live.js';
 import { planRace } from '../public/lib/plan.js';
 import { parseRaceId, raceId } from '../public/lib/race.js';
 import { SITE, blogPage, topPage } from './blog.mjs';
@@ -39,6 +40,7 @@ const GENEROUS = ['1-2', '2-6', '6-7']; // 中山11R だけ、この枠連がほ
 const marketOf = (r, shift = 0) => {
   const market = makeMarket(mix(own(r), (i) => shift * Math.sin(i * 1.7 + 1)));
   if (raceId(r) === ID && !site.plain) for (const key of GENEROUS) market.odds.bracket[key] = Math.round(market.odds.bracket[key] * 22) / 10;
+  if (raceId(r) === ID) for (const [num, times] of Object.entries(site.star)) market.odds.place[num] = market.odds.place[num].map((x) => Math.round(x * times * 10) / 10);
   return market;
 };
 const predicted = (r) => {
@@ -132,7 +134,7 @@ before(async () => {
   [browser, pc] = await Promise.all([engine.launch(), startMockPc(site)]);
 });
 beforeEach(() => {
-  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, results: {}, plain: false, jump: null, requests: [] });
+  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, results: {}, plain: false, jump: null, star: {}, requests: [] });
   errors = [];
 });
 after(async () => {
@@ -234,7 +236,8 @@ test('設定判別: 全レースを推定回収率の順に並べ、発走 6 分
   await show('record');
   const back = `${(won.stake * 12.3).toLocaleString('ja-JP')}円`;
   await until('#record', `中山11R設定${fixed.grade}${fixed.total.toLocaleString('ja-JP')}円${back}`);
-  assert.match(await text('.record tbody tr:last-child'), new RegExp(`^全部\\s+1\\s+100.0%\\s+${rateText((won.stake * 12.3) / fixed.total)}`));
+  await page.click('#record summary');
+  assert.match(await text('.grades .record tbody tr:last-child'), new RegExp(`^全部\\s+1\\s+100.0%\\s+${rateText((won.stake * 12.3) / fixed.total)}`));
   await page.reload();
   await show('record');
   await until('#record', back);
@@ -244,6 +247,88 @@ test('設定判別: 全レースを推定回収率の順に並べ、発走 6 分
   await until('.plan', `的中しました\\(枠連 ${won.key}\\)。${back}戻りました`);
   assert.equal(await page.locator('.picks li.won').count(), 1);
   assert.deepEqual(new Set((await shown()).map(String)), new Set(wanted(fixed).map(String)), '読み直しても、決めた買い目のまま');
+  assert.deepEqual(errors, []);
+});
+
+test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分前に決め、払戻で増えた資金から次の金額を出す', options, async () => {
+  const r = race(6, 11);
+  const minute = 60_000;
+  const [a, b, , d] = own(r).map((p, i) => [p, i + 1]).sort((x, y) => y[0] - x[0]).map(([, num]) => num);
+  site.star = { [b]: 1.6 };
+  const modelNow = () => liveModel(...inputs(r, site.shift));
+  const model = modelNow();
+  assert.deepEqual(model.rows.filter((x) => x.star).map((x) => x.num), [b], '複勝が高く付いている 2 番人気だけ');
+  const partners = model.rows.filter((x) => x.num !== b).slice(0, 3).map((x) => x.num);
+  const shown = () => page.locator('.live .picks li').evaluateAll((rows) => rows.map((row) => [row.querySelector('.type').textContent, [...row.querySelectorAll('.what .n')].map((n) => +n.textContent), row.querySelector('.stake').textContent]));
+  const ev = (m) => rateText(m.rows.find((x) => x.num === b).ev);
+  const record = () => page.evaluate((id) => JSON.parse(localStorage['keiba-ev-live'] ?? '{}')[id], ID);
+
+  await open({ at: NOW + 20 * minute }); // 15:20。阪神11R(15:30 発走)を見ている
+  await until('[aria-label=レース]', '★1');
+  assert.equal(await text('#race'), '阪神11R');
+  assert.match(await text('.live h2'), /^見送り\s*直前モデル$/);
+  await page.click('text=全レース');
+  const star = page.locator('.live .rank', { hasText: '★' });
+  assert.equal((await star.innerText()).replace(/\s+/g, ' '), `★ 中山11R15:45 複勝 ${b}番 ${ev(model)} 仮`);
+  await star.click();
+  await until('#race', '中山11R');
+  assert.match((await text('.live h2')).replace(/\s+/g, ' '), /^★ 買い 直前モデル 仮$/);
+  assert.deepEqual(await shown(), [['複勝', [b], '2,000円'], ['馬単', [b, ...partners], '各100円']]);
+  assert.match(await text('.live .picks li'), new RegExp(`期待値 ${ev(model)}`));
+  assert.match(await text('.live .field .star'), new RegExp(`^\\S*\\s*${b}\\s`));
+  assert.equal(await page.locator('.live .field .star').count(), 1);
+  await page.fill('.live .money input', '300,000'); // 資金を書くと、金額が変わる
+  await page.keyboard.press('Tab');
+  assert.deepEqual((await shown()).map((x) => x[2]), ['6,000円', '各500円']);
+  await page.selectOption('.live .money select', 'careful');
+  assert.deepEqual(await shown(), [['複勝', [b], '3,000円']], '控えめなら馬単は買わない');
+  await page.selectOption('.live .money select', 'normal');
+
+  await page.click('[aria-label=レース] >> text=阪神11R');
+  await page.clock.fastForward(16 * minute); // 15:36
+  await pass(30);
+  await until('#alerts .good', '★ 中山11R\\(15:45発走\\)に買い目があります');
+  assert.equal(await page.title(), `★中山11R 複勝${b}`);
+  await page.click('#alerts >> text=買い目を見る');
+  await until('.live .phase', '投票の用意');
+  assert.match(await text('.live p'), /15:42に決まったら/);
+  assert.equal(await record(), undefined, 'まだ決めない');
+  await page.clock.fastForward(5 * minute); // 15:41 すぎ
+  site.star = { [b]: 1.5 };
+  await pass(75);
+  await until('.live .phase', '買い目確定');
+  assert.match(await text('.live p'), /15:43までに買ってください/);
+  const kept = await record();
+  assert.deepEqual(kept.slips.map((x) => [x.type, x.num, x.others, x.stake]), [['place', b, undefined, 6000], ['exacta', b, partners, 500]]);
+  assert.equal(kept.slips[0].ev, +modelNow().rows.find((x) => x.num === b).ev.toFixed(4), '決まる直前のオッズで決める');
+  site.star = {}; // 決まったあとに付きすぎが消えても、買い目は変えず、見積もりだけを直す
+  await pass(25);
+  assert.deepEqual((await shown()).map((x) => x[2]), ['6,000円', '各500円']);
+  await until('.live .picks', `期待値 ${ev(modelNow())}`);
+  assert.match(await text('.live p'), /期待値が100%を切りました。まだ買っていなければ見送って/);
+  await page.selectOption('.live .money select', 'careful'); // 決まったあとで賭け方を変えても、馬は変えずに金額だけを直す
+  assert.deepEqual(await shown(), [['複勝', [b], '3,000円']]);
+  await page.selectOption('.live .money select', 'normal');
+  assert.deepEqual((await shown()).map((x) => [x[1][0], x[2]]), [[b, '6,000円'], [b, '各500円']]);
+
+  site.kind = '4';
+  site.results = { [ID]: { place: { [a]: 1.4, [b]: 2.1, [d]: 2.2 }, exacta: { [`${b}-${partners[0]}`]: 14.2 }, bracket: { '1-1': 9 } } };
+  await page.clock.fastForward(12 * minute);
+  await pass(65);
+  await show('record');
+  const back = 6000 * 2.1 + 500 * 14.2;
+  await until('.stars', `中山11R複勝${b}7,500円${back.toLocaleString('ja-JP')}円`);
+  assert.match(await text('.stars .record tbody tr:nth-child(3)'), new RegExp(`^★の合計\\s+2\\s+100.0%\\s+${rateText(back / 7500)}\\s+\\+${(back - 7500).toLocaleString('ja-JP')}円$`));
+  assert.match(await text('.stars'), new RegExp(`いまの資金は${(300_000 + back - 7500).toLocaleString('ja-JP')}円です`));
+  await until('.stars', `決めたとき平均${rateText(kept.slips[0].ev)}、締め切り後の最終オッズでは平均${ev(modelNow())}`);
+  await page.reload();
+  await until('#race', '\\d+R');
+  await page.click('#race');
+  await page.click(`#picker [data-race="${ID}"]`);
+  await until('.live', `7,500円賭けて、${back.toLocaleString('ja-JP')}円戻りました`);
+  assert.equal(await page.locator('.live .picks li.won').count(), 2);
+  assert.equal(await page.inputValue('.live .money input'), (300_000 + back - 7500).toLocaleString('ja-JP'), '増えた資金から次の金額を出す');
+  assert.match(await text('.live .money p'), new RegExp(`2%\\(${(Math.floor((300_000 + back - 7500) * 0.02 / 100) * 100).toLocaleString('ja-JP')}円\\)`));
   assert.deepEqual(errors, []);
 });
 

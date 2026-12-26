@@ -1,11 +1,13 @@
 // 画面の描画。計算や通信はせず、state を受け取って表示し、操作は actions に渡す。
 
 import {
-  EV_STEPS, PROB_STEPS, SORTS, betId, clockJst, dateLabel, direction, inOrder, isFresh, isOver, newlyMatched, nextRace, oddsClock, oddsState, pickBets, startOf, todayJst,
+  EV_STEPS, PROB_STEPS, SORTS, betId, clockJst, dateLabel, direction, inOrder, isFresh, isOver, newlyMatched, nextRace, oddsClock, oddsState, pickBets, starsOf, startOf, todayJst,
 } from './lib/board.js';
+import { PACES, costOf, fundsNow, pointsOf, stakesFor } from './lib/bankroll.js';
 import { TYPES, TYPE_KEYS } from './lib/engine.js';
 import { comma, formatDuration, formatEv, formatOdds, formatOnce, formatProb, formatRange } from './lib/format.js';
-import { byGrade, summarize, swing } from './lib/ledger.js';
+import { byGrade, liveRows, rivalRows, summarize, swing, tally } from './lib/ledger.js';
+import * as live from './lib/live.js';
 import { BUY, DECIDE, GRADES, LAST, PAST, phaseOf, staleFrames } from './lib/plan.js';
 import { FIELDS } from './lib/prediction.js';
 import { TRACKS, parseRaceId, raceId, raceLabel, sameRace } from './lib/race.js';
@@ -78,7 +80,8 @@ export function headerView(actions) {
 const startLabel = (race, cards) => `${raceLabel(race)}${cards[raceId(race)]?.info?.start ? `(${cards[raceId(race)].info.start}発走)` : ''}`;
 
 /** 注意の文に添える操作。 */
-function remedy(action, state, actions) {
+function remedy({ action, race }, state, actions) {
+  if (action === 'open') return button('買い目を見る', () => actions.chooseRace(race), 'button small');
   if (action === 'next') {
     const next = nextRace(state.races.filter((r) => r.date === state.race.date), state.cards);
     return button(`次の${startLabel(next, state.cards)}を見る`, () => actions.chooseRace(next), 'button small');
@@ -99,7 +102,7 @@ export function alertsView(state, actions) {
   const key = JSON.stringify([state.notices, state.server.local]); // 同じ内容なら描き直さない(ボタンの状態と読み上げのため)
   if (key === shownNotices) return;
   shownNotices = key;
-  byId('alerts').replaceChildren(...state.notices.map(({ bad, text, action }) => h('div', { className: bad ? 'note bad' : 'note' }, h('p', null, text), remedy(action, state, actions))));
+  byId('alerts').replaceChildren(...state.notices.map((x) => h('div', { className: x.bad ? 'note bad' : x.good ? 'note good' : 'note' }, h('p', null, x.text), remedy(x, state, actions))));
 }
 
 /* ---------- 買い目 ---------- */
@@ -123,7 +126,7 @@ function choice(label, options, value, onchange) {
 /* 設定判別 */
 
 const PAYOUTS = [1000, 2000, 3000, 5000, 10000, 20000, 30000, 50000, 100000];
-const PHASES = { before: '仮', now: '買い目確定', last: '締切まぎわ', over: '発走済み' };
+const PHASES = { before: '仮', ready: '投票の用意', now: '買い目確定', last: '締切まぎわ', over: '発走済み' };
 const phaseLabel = (phase) => h('span', { className: `phase ${phase}` }, PHASES[phase]);
 const gradeBadge = (grade) => h('b', { className: `grade g${grade}` }, `設定${grade}`);
 /** レースの横に出す短い結果。 */
@@ -160,11 +163,141 @@ const outlook = ({ picks, total, hit }) => {
   return h('p', { className: 'sum' }, `${picks.length}点・合計 `, h('b', null, `${comma(total)}円`), `。的中の見込み ${formatProb(hit)}、当たれば約${times(Math.min(...back) / total)}〜${times(Math.max(...back) / total)}`);
 };
 
+/* 直前モデル */
+
+const yen = (n) => `${comma(n)}円`;
+const SKIPS = { jump: '障害レースは対象外です。', few: '出走馬が7頭以下のレースは、複勝が2着までなので対象外です。' };
+const NEAR = 1; // ★まであと少しとして並べる期待値の下限
+const TOP = 8; // はじめに出す頭数
+
+/** 直前モデルでの時期。設定判別より遅く決め、その前に投票の用意をしてもらう。 */
+function livePhase(start, now) {
+  const phase = phaseOf(start, now, live.DECIDE);
+  return phase === 'before' && phaseOf(start, now, live.READY) === 'now' ? 'ready' : phase;
+}
+
+function liveAdvice({ slips, skip }, start, phase, entry) {
+  const { result } = entry ?? {};
+  if (result && slips.length) {
+    const [cost, back] = [costOf(slips), result.slips.reduce((n, x) => n + x.back + x.refund, 0)];
+    return back ? `${yen(cost)}賭けて、${yen(back)}戻りました。` : `はずれました(−${yen(cost)})。`;
+  }
+  if (skip) return SKIPS[skip];
+  if (!slips.length) {
+    return phase === 'before' || phase === 'ready' ? 'いまのところ、買う馬はいません。オッズが動くと出てくることがあります。' : phase === 'over' ? entry ? '見送ったレースです。' : '発走前のオッズを受け取れなかったので、買い目は決めていません。' : 'このレースは見送りです。';
+  }
+  if (phase === 'over') return '発走前に決めた買い目です。';
+  if (entry && slips.some((x) => x.ev < 1)) return 'オッズが下がり、期待値が100%を切りました。まだ買っていなければ見送ってください。';
+  if (phase === 'last') return 'まもなく締め切りです。';
+  if (phase === 'now') return `決まりました。${clockJst(start - LAST)}までに買ってください。`;
+  const fixed = start ? clockJst(start - live.DECIDE) : '発走3分前';
+  return phase === 'ready' ? `投票の画面に下の買い目を入れて待ち、${fixed}に決まったら、変わっていないか確かめて買ってください。`
+    : `買い目は${fixed}に決まります。それまではオッズが動くので仮のものです。`;
+}
+
+function slipList({ slips, result }, frames, names) {
+  return h('ul', { className: 'picks' }, slips.map((x, i) => {
+    const place = x.type === 'place';
+    return h('li', { className: result?.slips[i]?.back ? 'won' : '' },
+      h('span', { className: 'what' }, h('span', { className: 'type' }, TYPES[x.type].label), badge(x.num, frames.get(x.num)),
+        place ? h('span', { className: 'who' }, names.get(x.num) ?? '') : [h('i', null, '→'), ...x.others.map((n) => badge(n, frames.get(n)))]),
+      h('b', { className: 'stake' }, place ? yen(x.stake) : `各${yen(x.stake)}`),
+      h('small', null, place ? `${formatRange(x.low, x.high)}倍・下限が${formatOdds(live.floorOf(x))}倍を切ったら見送り` : `1着ながし・${pointsOf(x)}点(計${yen(x.stake * pointsOf(x))})`),
+      h('small', { className: 'value' }, place ? `的中 ${formatProb(x.place)}・期待値 ${formatEv(x.ev)}` : ''));
+  }));
+}
+
+/** 馬ごとの、複勝圏に来る確率(棒)と、いまのオッズで元が取れる確率(縦の線)。 */
+function field({ rows, slips }, frames, names, open) {
+  const chosen = new Set(slips.map((x) => x.num));
+  const shown = rows.filter((x, i) => open || i < TOP || chosen.has(x.num) || x.star);
+  const percent = (p) => `${Math.min(100, p * 100).toFixed(1)}%`;
+  return h('ul', { className: 'field' },
+    h('li', { className: 'head' }, h('span', null, '馬'), h('span', null, '複勝オッズ'), h('span', null, '期待値')),
+    shown.map((x) => {
+      const star = chosen.has(x.num) || x.star;
+      return h('li', { className: star ? 'star' : '' },
+        h('span', { className: 'mark' }, live.MARKS[rows.indexOf(x)] ?? ''), badge(x.num, frames.get(x.num)), h('span', { className: 'who' }, names.get(x.num) ?? ''),
+        h('span', { className: 'price' }, x.low ? formatRange(x.low, x.high) : '–'), h('b', { className: x.ev >= 1 ? 'ev' : 'ev under' }, star && '★', x.pay ? formatEv(x.ev) : '–'),
+        h('span', { className: 'bar', title: x.pay ? `複勝圏に来る確率 ${formatProb(x.place)}。${formatProb(1 / x.pay)}より高ければ得` : null },
+          h('i', { style: `width:${percent(x.place)}` }), x.pay && h('u', { style: `left:${percent(1 / x.pay)}` })),
+        h('small', null, formatProb(x.place)));
+    }));
+}
+
+/** 直前モデルの欄。資金の入力は、更新のたびに消えてしまわないよう作り直さない。 */
+function livePanel(actions, state) {
+  const body = h('div');
+  const funds = h('input', { type: 'text', inputMode: 'numeric', autocomplete: 'off', onchange: () => {
+    const value = Math.round(Number(funds.value.normalize('NFKC').replace(/[,円\s]/g, '')));
+    const ok = value >= 100 && value <= 1e9;
+    funds.setAttribute('aria-invalid', String(!ok));
+    if (ok) actions.setSetting({ funds: value, fundsAt: Date.now() });
+  } });
+  const pace = choice('賭け方', Object.entries(PACES).map(([key, x]) => [key, x.label]), state.settings.pace, (v) => actions.setSetting({ pace: v }));
+  const note = h('p');
+  const money = h('div', { className: 'money' }, h('label', null, 'いまの資金(円)', funds), pace, note);
+  const panel = h('section', { className: 'panel live', 'aria-label': '直前モデル' }, body, money);
+  let open = false; // 全頭を出すか
+  let current = null;
+
+  function one({ cards, lives }, source, now) {
+    const start = startOf(source.race, cards);
+    const phase = livePhase(start, now);
+    const { slips } = source.live;
+    const entry = lives[raceId(source.race)];
+    const result = entry?.result;
+    const [frames, names] = [framesOf(source), namesOf(source)];
+    return [
+      h('h2', null, slips.length ? h('b', { className: 'grade g6' }, '★ 買い') : h('b', { className: 'grade' }, '見送り'), '直前モデル', slips.length > 0 && phaseLabel(phase)),
+      h('p', null, liveAdvice(source.live, start, phase, entry)),
+      slips.length > 0 && slipList({ slips, result }, frames, names),
+      slips.length > 0 && h('p', { className: 'sum' }, '合計 ', h('b', null, yen(costOf(slips)))),
+      field(source.live, frames, names, open),
+      source.live.rows.length > TOP && button(open ? '上位だけにする' : `全${source.live.rows.length}頭を見る`, () => { open = !open; draw(...current); }, 'button small'),
+      h('p', { className: 'legend' }, `棒は3着以内に来る確率、縦の線はいまの複勝オッズで元が取れる確率。棒が線を超えるほど得で、期待値${formatEv(live.LINE)}以上に★を付けます(単勝${live.MAX_ODDS}倍未満の馬だけ)。確率は${source.live.told ? '単勝オッズ9割・前日予想1割' : '単勝オッズだけ(前日予想なし)'}で計算しています。`),
+    ].filter(Boolean);
+  }
+
+  /** 全レースの★を発走順に。★の無いレースは、あと少しのものだけ出す。 */
+  function every({ cards, lives }, list, now) {
+    const near = (x) => (starsOf(x).length || x.live.skip ? [] : x.live.rows.filter((y) => y.odds < live.MAX_ODDS && y.ev >= NEAR));
+    const rows = list.map((x) => ({ source: x, stars: starsOf(x), near: near(x) })).filter((x) => x.stars.length || x.near.length);
+    const count = rows.filter((x) => x.stars.length).length;
+    const today = tally(liveRows(Object.entries(lives).filter(([id]) => id.startsWith(todayJst(now))).map(([, x]) => x)));
+    const nums = (xs) => `${xs.join('・')}番`;
+    return [
+      h('h2', null, count ? h('b', { className: 'grade g6' }, `★ ${count}レース`) : h('b', { className: 'grade' }, '★なし'), '直前モデル'),
+      h('p', null, count ? '★のレースを、発走の10分前から投票の用意をして、3分前に決まった内容で買ってください。' : 'いまのところ、買うレースはありません。締め切りが近づくとオッズが動いて出てくることがあります。'),
+      h('ul', { className: 'ranking' }, rows.map(({ source: x, stars, near: close }) => h('li', null, button([
+        h('b', { className: stars.length ? 'grade g6' : 'grade' }, stars.length ? '★' : 'あと少し'),
+        h('span', null, raceLabel(x.race), h('small', null, cards[raceId(x.race)]?.info?.start ?? ''), h('small', { className: 'horses' }, `複勝 ${nums(stars.length ? stars : close.map((y) => y.num))}`)),
+        h('b', null, formatEv(Math.max(...(stars.length ? x.live.slips.filter((y) => y.type === 'place') : close).map((y) => y.ev)))),
+        phaseLabel(livePhase(startOf(x.race, cards), now))], () => actions.chooseRace(x.race), 'rank')))),
+      today.races > 0 && h('p', { className: 'sum' }, `きょうの★: ${today.races}点で的中${today.hits}、${yen(today.staked)} → `, h('b', null, yen(today.back))),
+    ].filter(Boolean);
+  }
+
+  function draw(next, sources, now = Date.now()) {
+    current = [next, sources];
+    const list = sources.filter((x) => x.live);
+    panel.hidden = !list.length;
+    if (panel.hidden) return;
+    const { settings, lives } = next;
+    const have = fundsNow(settings, lives);
+    const { place, exacta } = stakesFor(have, settings.pace);
+    if (document.activeElement !== funds) funds.value = comma(have);
+    note.textContent = `★1頭につき、複勝に資金の${+(PACES[settings.pace].place * 100).toFixed(2)}%(${yen(place)})${exacta ? `、馬単に${+(PACES[settings.pace].exacta * 100).toFixed(2)}%(${yen(exacta)}まで)` : ''}。結果が出るたびに資金も金額も自動で変わります。実際の残高と違うときは書き直してください。`;
+    body.replaceChildren(...(next.scope === 'all' ? every(next, list, now) : one(next, list[0], now)));
+  }
+  return { panel, draw };
+}
+
 /** 設定判別の欄。金額の選択は、更新のたびに閉じてしまわないよう作り直さない。 */
 function planPanel(actions, state) {
   const body = h('div');
   const payout = choice('1点が当たったときの払戻の目安', PAYOUTS.map((v) => [v, `約${comma(v)}円`]), state.settings.payout, (v) => actions.setSetting({ payout: +v }));
-  const panel = h('section', { className: 'plan', 'aria-label': '設定判別' }, body, payout);
+  const panel = h('section', { className: 'panel plan', 'aria-label': '設定判別' }, body, payout);
 
   function one({ cards, records }, source, now) {
     const { plan, race } = source;
@@ -224,9 +357,9 @@ export function betsView(root, actions, state) {
     h('thead', null, h('tr', null, ['買い目', 'オッズ', '的中率', '期待値'].map((t) => h('th', { scope: 'col' }, t)))), body);
   const more = button('もっと見る', () => { shown += PAGE; draw(); }, 'button more');
   const empty = h('div', { className: 'empty' });
-  const plan = planPanel(actions, state);
+  const [model, plan] = [livePanel(actions, state), planPanel(actions, state)];
   const title = h('div', { className: 'title' }, h('h2', null, '期待値の一覧'), h('p', null, LIST_NOTE));
-  root.append(races, plan.panel, title, chips, filters, summary, table, more, empty);
+  root.append(races, model.panel, plan.panel, title, chips, filters, summary, table, more, empty);
 
   let shown = PAGE;
   let current = state;
@@ -242,11 +375,12 @@ export function betsView(root, actions, state) {
     if (races.hidden) return;
     const left = races.scrollLeft;
     const best = boards.reduce((n, x) => Math.max(n, x.plan?.grade ?? 0), 0);
-    const all = button(['全レース', best > 0 && h('b', { className: best >= BUY ? '' : 'zero' }, `最高は設定${best}`)], () => { shown = PAGE; actions.showAll(); }, 'chip');
+    const stars = boards.filter((x) => starsOf(x).length).length;
+    const all = button(['全レース', stars > 0 && h('b', null, `★${stars}`), best > 0 && h('b', { className: best >= BUY ? '' : 'zero' }, `最高は設定${best}`)], () => { shown = PAGE; actions.showAll(); }, 'chip');
     press(all, scope === 'all');
     races.replaceChildren(all, ...list.map((r) => {
       const board = boards.find((x) => sameRace(x.race, r)) ?? (sameRace(r, race) ? current.boards.get(raceId(r)) : null);
-      const chip = button([raceLabel(r), h('small', null, cards[raceId(r)]?.info?.start ?? ''), h('b', { className: board?.plan?.grade >= BUY ? '' : 'zero' }, gradeLabel(board))], () => actions.chooseRace(r), 'chip');
+      const chip = button([raceLabel(r), h('small', null, cards[raceId(r)]?.info?.start ?? ''), starsOf(board).length > 0 && h('b', null, '★'), h('b', { className: board?.plan?.grade >= BUY ? '' : 'zero' }, gradeLabel(board))], () => actions.chooseRace(r), 'chip');
       press(chip, scope === 'race' && sameRace(r, race));
       return chip;
     }));
@@ -283,6 +417,7 @@ export function betsView(root, actions, state) {
     const upcoming = current.races.filter((r) => r.date === current.race?.date && !isOver(r, cards)).map((r) => current.boards.get(raceId(r))).filter((x) => x && isFresh(x));
     drawRaces(upcoming);
     const here = current.race && current.boards.get(raceId(current.race));
+    model.draw(current, all ? upcoming : here ? [here] : []);
     plan.draw(current, all ? upcoming : here ? [here] : []);
     const sources = all ? upcoming.filter((x) => x.total) : result && here ? [here] : [];
     for (const el of [title, chips, filters, summary, table, more]) el.hidden = !sources.length;
@@ -339,48 +474,92 @@ export function betsView(root, actions, state) {
 
 /* ---------- 成績 ---------- */
 
-const yen = (n) => `${comma(n)}円`;
 const resultText = ({ back, key, refund }) => (key ? `的中しました(枠連 ${key})。${yen(back)}戻りました。` : refund ? `取消などで${yen(refund)}が返還されました。` : 'はずれました。');
 
-export function recordView(root) {
-  const box = h('div');
-  root.append(box);
-  const row = (name, { races, hitRate, rate, staked, back }) => h('tr', null, h('th', { scope: 'row' }, name), h('td', null, comma(races)),
-    ...(races ? [h('td', null, formatProb(hitRate)), h('td', { className: rate >= 1 ? 'ev' : 'ev under' }, formatEv(rate)), h('td', null, `${back >= staked ? '+' : '−'}${comma(Math.abs(back - staked))}円`)] : ['–', '–', '–'].map((x) => h('td', null, x))));
-  const pastText = ([races, hitRate, rate, error]) => `${races}レースで的中率${Math.round(hitRate * 100)}%・回収率${formatEv(rate)}(誤差±${Math.round(error * 100)}%)`;
-  const past = () => [
-    h('div', { className: 'block' }, h('h3', null, '過去のレースで試した成績'), h('p', null,
-      `${PAST.races}を、この買い方で買ったことにした結果です。設定5と6を合わせると、${pastText(PAST.hot.all)}でした。`), h('p', null,
-      `ただし、これには締め切りまぎわに除外の馬が出て、実際には買えなかったかもしれないレースが混ざっています。それを抜くと${pastText(PAST.hot.calm)}です。計算も締め切り後の最終オッズなので、実際の成績はこれより悪くなることがあります。`)),
-    h('div', { className: 'scroll' }, h('table', { className: 'record' },
-      h('thead', null, h('tr', null, ['', 'レース', '的中率', '回収率', '誤差'].map((t) => h('th', { scope: 'col' }, t)))),
-      h('tbody', null, PAST.rows.map(([name, races, hitRate, rate, error]) => h('tr', null, h('th', { scope: 'row' }, name),
-        h('td', null, comma(races)), h('td', null, formatProb(hitRate)), h('td', { className: rate >= 1 ? 'ev' : 'ev under' }, formatEv(rate)), h('td', null, `±${Math.round(error * 100)}%`)))))),
-  ];
-  let drawn = '';
+const bodyRow = (name, ...cells) => h('tr', null, h('th', { scope: 'row' }, name), cells.map((x) => (x instanceof Node ? x : h('td', null, x))));
+const sheet = (heads, rows) => h('div', { className: 'scroll' }, h('table', { className: 'record' },
+  h('thead', null, h('tr', null, ['', ...heads].map((t) => h('th', { scope: 'col' }, t)))), h('tbody', null, rows)));
+const rateCell = (rate) => h('td', { className: rate >= 1 ? 'ev' : 'ev under' }, formatEv(rate));
+/** これまでの合計の 1 行。 */
+const totalRow = (name, { races, hitRate, rate, staked, back }) => bodyRow(name, comma(races),
+  ...(races ? [formatProb(hitRate), rateCell(rate), `${back >= staked ? '+' : '−'}${comma(Math.abs(back - staked))}円`] : ['–', '–', '–']));
+/** 過去のレースで試した成績の 1 行。 */
+const pastRow = ([name, count, hitRate, rate, error]) => bodyRow(name, comma(count), formatProb(hitRate), rateCell(rate), `±${Math.round(error * 100)}%`);
+const PAST_HEADS = ['的中率', '回収率', '誤差'];
+const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 
-  return ({ records, cards, settings }) => {
-    const entries = Object.entries(records).sort(([a], [b]) => b.localeCompare(a));
-    const key = JSON.stringify([entries.map(([id, x]) => [id, x.result, x.total]), settings.payout]);
-    if (key === drawn) return;
-    drawn = key;
-    const all = entries.map(([, x]) => x);
-    const total = summarize(all);
-    const good = summarize(all.filter((x) => x.grade >= BUY));
-    const days = new Map();
-    for (const [id, entry] of entries.slice(0, 200)) days.set(id.slice(0, 8), [...(days.get(id.slice(0, 8)) ?? []), [id, entry]]);
-    box.replaceChildren(
-      h('div', { className: 'block' }, h('h2', null, '成績'), h('p', null, total.races
-        ? `設定${BUY}は${good.races}レースです。${good.races ? `この件数だと、運だけで回収率が±${Math.round(swing(good.races) * 100)}%くらい動きます。` : ''}`
-        : 'まだ結果がありません。発走6分前に決まった買い目を、買っても買わなくても全レース記録し、払戻が出ると自動で答え合わせをします。')),
-      h('div', { className: 'scroll' }, h('table', { className: 'record' },
-        h('thead', null, h('tr', null, ['', 'レース', '的中率', '回収率', '収支'].map((t) => h('th', { scope: 'col' }, t)))),
-        h('tbody', null, byGrade(all).map((x) => row(`設定${x.grade}`, x)), row('全部', total)))),
-      ...[...days].map(([date, list]) => h('div', { className: 'block' }, h('h3', null, dateLabel(date)), h('ul', { className: 'results' }, list.map(([id, x]) => h('li', { className: x.result?.key ? 'won' : '' },
-        h('span', null, raceLabel(parseRaceId(id))), gradeBadge(x.grade), h('span', null, yen(x.total)),
-        h('b', null, !x.result ? '結果待ち' : x.result.key ? `${yen(x.result.back)}` : x.result.refund ? '返還' : 'はずれ')))))),
-      ...past(),
-      h('p', { className: 'block' }, '見ている端末ごとに記録します。パソコンでこの画面を開いたままにしておくと、全レースが残ります。'));
+/** 直前モデルの★の成績。 */
+function starRecord({ lives, settings }) {
+  const entries = Object.entries(lives).sort(([a], [b]) => b.localeCompare(a));
+  const all = entries.map(([, x]) => x);
+  const rows = liveRows(all);
+  const mine = tally(rows);
+  const of = (type) => tally(rows.filter((x) => x.type === type));
+  const ended = all.filter((x) => x.end?.length);
+  const fixed = ended.flatMap((x) => x.slips.filter((y) => y.type === 'place').map((y) => y.ev));
+  const starred = entries.filter(([, x]) => x.slips.length).slice(0, 100);
+  return [
+    h('div', { className: 'block' }, h('h2', null, '★の成績(直前モデル)'), h('p', null, mine.races
+      ? `いまの資金は${yen(fundsNow(settings, lives))}です。${of('place').races ? `この点数だと、運だけで回収率が±${Math.round(200 / Math.sqrt(of('place').races))}%くらい動きます。` : ''}`
+      : 'まだ結果がありません。発走3分前に決まった★を自動で記録し、払戻が出ると答え合わせをします。買わずに見ているだけでも記録されます。')),
+    sheet(['点数', '的中率', '回収率', '収支'], [totalRow('★の複勝', of('place')), totalRow('★の馬単', of('exacta')), totalRow('★の合計', mine), totalRow('開発者の方式', tally(rivalRows(all)))]),
+    h('div', { className: 'block' }, h('p', null, `「開発者の方式」は、同じ予想で開発者の公開しているやり方どおりに単勝を100円ずつ買った場合の参考です。`)),
+    fixed.length > 0 && h('div', { className: 'block' }, h('p', null, `★の期待値は、決めたとき平均${formatEv(mean(fixed))}、締め切り後の最終オッズでは平均${formatEv(mean(ended.flatMap((x) => x.end)))}でした(${fixed.length}点)。`)),
+    starred.length > 0 && h('div', { className: 'block' }, h('ul', { className: 'results' }, starred.map(([id, x]) => {
+      const back = x.result?.slips.reduce((n, y) => n + y.back + y.refund, 0);
+      return h('li', { className: back ? 'won' : '' }, h('span', null, `${dateLabel(id.slice(0, 8))} ${raceLabel(parseRaceId(id))}`), h('span', null, `複勝${x.slips.filter((y) => y.type === 'place').map((y) => y.num).join('・')}`),
+        h('span', null, yen(costOf(x.slips))), h('b', null, !x.result ? '結果待ち' : back ? yen(back) : 'はずれ'));
+    }))),
+    h('div', { className: 'block' }, h('h3', null, '過去のレースで試した★の成績'), h('p', null,
+      `${live.PAST.races}で、最終オッズでの期待値が100%以上だった馬を全部買ったことにした結果です。「初めてのレース」は、買い方を決めてから初めて調べた分です。`), h('p', null,
+      '実際は発走3分前のオッズで決めるので、これより下がります。オッズが3〜5%ずれるとして計算し直すと、★(105%以上)の複勝の回収率は平均106%でした。')),
+    sheet(['点数', ...PAST_HEADS], live.PAST.rows.map(pastRow)),
+    h('div', { className: 'block' }, h('p', null, '同じ馬からほかの券種を買った場合。100%前後にとどまったので、買い目には入れていません。')),
+    sheet(['点数', ...PAST_HEADS], live.PAST.others.map(pastRow)),
+  ];
+}
+
+/** 枠連の設定判別の成績。 */
+function gradeRecord({ records }) {
+  const entries = Object.entries(records).sort(([a], [b]) => b.localeCompare(a));
+  const all = entries.map(([, x]) => x);
+  const total = summarize(all);
+  const good = summarize(all.filter((x) => x.grade >= BUY));
+  const days = new Map();
+  for (const [id, entry] of entries.slice(0, 200)) days.set(id.slice(0, 8), [...(days.get(id.slice(0, 8)) ?? []), [id, entry]]);
+  const pastText = ([races, hitRate, rate, error]) => `${races}レースで的中率${Math.round(hitRate * 100)}%・回収率${formatEv(rate)}(誤差±${Math.round(error * 100)}%)`;
+  return [
+    h('div', { className: 'block' }, h('p', null, total.races
+      ? `設定${BUY}は${good.races}レースです。${good.races ? `この件数だと、運だけで回収率が±${Math.round(swing(good.races) * 100)}%くらい動きます。` : ''}`
+      : 'まだ結果がありません。発走6分前に決まった買い目を、買っても買わなくても全レース記録し、払戻が出ると自動で答え合わせをします。')),
+    sheet(['レース', '的中率', '回収率', '収支'], [...byGrade(all).map((x) => totalRow(`設定${x.grade}`, x)), totalRow('全部', total)]),
+    ...[...days].map(([date, list]) => h('div', { className: 'block' }, h('h3', null, dateLabel(date)), h('ul', { className: 'results' }, list.map(([id, x]) => h('li', { className: x.result?.key ? 'won' : '' },
+      h('span', null, raceLabel(parseRaceId(id))), gradeBadge(x.grade), h('span', null, yen(x.total)),
+      h('b', null, !x.result ? '結果待ち' : x.result.key ? `${yen(x.result.back)}` : x.result.refund ? '返還' : 'はずれ')))))),
+    h('div', { className: 'block' }, h('h3', null, '過去のレースで試した設定の成績'), h('p', null,
+      `${PAST.races}を、この買い方で買ったことにした結果です。設定5と6を合わせると、${pastText(PAST.hot.all)}でした。締め切りまぎわに除外の馬が出たレースを抜くと、${pastText(PAST.hot.calm)}です。`), h('p', null,
+      '計算は締め切り後の最終オッズなので、実際の成績はこれより悪くなることがあります。')),
+    sheet(['レース', ...PAST_HEADS], PAST.rows.map(pastRow)),
+  ];
+}
+
+export function recordView(root) {
+  const stars = h('div', { className: 'stars' });
+  const grades = h('div', { className: 'grades' });
+  root.append(stars, h('details', null, h('summary', null, '枠連の成績(設定判別)'), grades),
+    h('p', { className: 'block foot' }, '見ている端末ごとに記録します。パソコンでこの画面を開いたままにしておくと、全レースが残ります。'));
+  const drawn = new Map();
+  /** 中身が変わったときだけ描き直す。 */
+  const update = (box, value, make) => {
+    const key = JSON.stringify(value);
+    if (drawn.get(box) === key) return;
+    drawn.set(box, key);
+    box.replaceChildren(...make().filter(Boolean));
+  };
+  return (state) => {
+    const { lives, records, settings } = state;
+    update(stars, [Object.entries(lives).map(([id, x]) => [id, x.result, x.end, costOf(x.slips)]), settings.funds, settings.fundsAt], () => starRecord(state));
+    update(grades, Object.entries(records).map(([id, x]) => [id, x.result, x.total, x.grade]), () => gradeRecord(state));
   };
 }
 
@@ -631,13 +810,14 @@ export function settingsView(root, actions, state) {
     h('div', { className: 'setting' }, h('label', { className: 'check' }, awake, '表示中は画面を消灯しない'),
       'wakeLock' in navigator ? null : h('p', null, 'iPhone では使えません。iPhone の「設定 → 画面表示と明るさ → 自動ロック」を「なし」にしてください。')),
     h('div', { className: 'guide' }, h('h2', null, '数字の見かた'), h('ul', null, [
-      '期待値は「予想の的中率 × いまのオッズ」。100%なら賭けた額と同じだけ戻る計算です。',
-      '期待値が正しいかどうかは予想の正確さしだいです。予想が実際より強気なら、期待値も実際より高く出ます。',
-      'オッズは締切まで動きます。買う直前に、その馬券の「見送りの目安」を下回っていないか確かめてください。',
+      `★(直前モデル)は、3着以内に来る確率に比べて複勝が高く付いている馬です。確率は単勝オッズ9割・前日予想1割で出し、期待値${formatEv(live.LINE)}以上に付けます。過去のレースで、期待値の計算どおりに戻ってきた買い方です。`,
+      '★は発走3分前に決まり、そのあとは変わりません。馬単は、★の馬を1着に固定して、勝ちそうな順に3頭へ流します。',
+      `賭ける額は、いまの資金に対する割合です(控えめ: 複勝1%、標準: 複勝2%+馬単0.5%、攻め: 複勝3%+馬単1%)。当たって資金が増えれば次の額も増え、減れば小さくなります。割合を上げても増え方はあまり変わらず、途中の落ち込みが大きくなります。`,
       `設定1〜6は、枠連を的中率30%くらいになるように買ったときの推定回収率です。${GRADES.slice(0, -1).map(([grade, from]) => `設定${grade}は${formatEv(from)}`).join('、')}以上。票の多い馬連のオッズから妥当な枠連オッズを出し、それより高く付いている組を選びます。`,
-      '金額は、どれが当たっても同じくらい戻るように決めます。',
-      '推定回収率が100%を超えていても、もうかるとは限りません。3回に2回は外れる買い方なので、当たらない日も、負け続ける週もあります。',
-      'おすすめ順は、期待値の高さと当たりやすさの両方で並べます(ケリー基準の資金成長率)。期待値だけで並べると、めったに当たらない大穴が上に来ます。',
+      '「期待値の一覧」は、前日予想をそのまま信じて「予想の的中率 × いまのオッズ」を計算したものです。予想が実際より強気なら、期待値も実際より高く出ます。',
+      'オッズは締切まで動きます。買う直前に「見送り」の目安を下回っていないか確かめてください。',
+      '期待値が100%を超えていても、必ずもうかるわけではありません。負け続ける週もあります。なくなっても困らない金額にしてください。',
+      '一覧のおすすめ順は、期待値の高さと当たりやすさの両方で並べます(ケリー基準の資金成長率)。期待値だけで並べると、めったに当たらない大穴が上に来ます。',
     ].map((t) => h('li', null, t)))));
   return (next) => {
     const { lan, local } = next.server;
@@ -672,7 +852,7 @@ export function pickerView(actions) {
       if (cards[id]?.cancelled) return '中止';
       const board = boards.get(id);
       if (!board?.plan || !isFresh(board)) return predictions[id] ? '予想あり' : '予想なし';
-      return board.plan.grade >= BUY ? h('b', null, gradeLabel(board)) : gradeLabel(board);
+      return [starsOf(board).length > 0 && h('b', null, '★ '), board.plan.grade >= BUY ? h('b', null, gradeLabel(board)) : gradeLabel(board)];
     };
     list.replaceChildren(...[note].filter(Boolean), ...[...groups].map(([title, items]) => h('div', { className: 'meeting' }, h('h3', null, title),
       items.map((race) => {

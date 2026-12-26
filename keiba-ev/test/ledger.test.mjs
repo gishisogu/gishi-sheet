@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseDay } from '../public/lib/jv.js';
-import { byGrade, entryOf, judge, planOf, summarize, swing, trim } from '../public/lib/ledger.js';
+import { byGrade, entryOf, judge, judgeLive, liveRows, planOf, rivalRows, summarize, swing, tally, trim } from '../public/lib/ledger.js';
 import { dayRecords, payoutRecord } from './jvdata.mjs';
 
 const RACE = { date: '20261226', track: 6, number: 11 };
@@ -31,6 +31,23 @@ test('答え合わせ: 的中・はずれ・同着・返還・不成立・特払
   assert.deepEqual(judge(bets, payouts({ bracket: { '1-5': 12.3 } }, { pairs: [4] })), { back: 0, refund: 100, key: null });
   assert.deepEqual(judge(bets, payouts({}, { void_: ['bracket'] })), { back: 600, refund: 0, key: null });
   assert.deepEqual(judge(bets, payouts({}, { consolation: { bracket: 0.8 } })), { back: 480, refund: 0, key: null });
+});
+
+test('直前モデルの答え合わせ: 複勝・馬単ながし・開発者の方式の単勝を、返還や同着も含めて計算する', () => {
+  const entry = { slips: [{ type: 'place', num: 7, stake: 2000 }, { type: 'exacta', num: 7, others: [12, 1, 3], stake: 200 }], rival: [{ type: 'win', num: 7, stake: 100 }, { type: 'win', num: 2, stake: 100 }] };
+  const of = (paid, options) => { const { slips, rival } = judgeLive(entry, payouts(paid, options)); return [...slips, ...rival].map((x) => [x.back, x.refund]); };
+  const paid = { win: { 7: 7.7 }, place: { 7: 2.1, 12: 3.4, 1: 1.1 }, exacta: { '7-12': 88.8 } };
+  assert.deepEqual(of(paid), [[4200, 0], [17760, 0], [770, 0], [0, 0]]);
+  assert.deepEqual(of({ win: { 12: 3 }, place: { 12: 1.5, 1: 1.1, 7: 1.3 }, exacta: { '12-7': 20 } }), [[2600, 0], [0, 0], [0, 0], [0, 0]], '2着なら馬単ははずれ');
+  assert.deepEqual(of({ ...paid, win: { 7: 3, 12: 2 }, exacta: { '7-12': 20, '12-7': 15 } })[1], [4000, 0], '1着同着');
+  assert.deepEqual(of(paid, { horses: [3] })[1], [17760, 200], '相手の 1 頭が除外なら、その分だけ返還');
+  assert.deepEqual(of({ win: { 1: 2 }, place: { 1: 1.1, 3: 1.2, 12: 2 }, exacta: { '1-3': 9 } }, { horses: [7] }), [[0, 2000], [0, 600], [0, 100], [0, 0]], '★の馬が除外なら全部返還');
+  assert.deepEqual(of(paid, { consolation: { exacta: 0.7 } })[1], [420, 0], '特払は、どの組にも 100 円につき 70 円');
+
+  const done = [{ ...entry, result: judgeLive(entry, payouts(paid)) }, { ...entry, result: judgeLive(entry, payouts({ win: { 1: 2 }, place: { 1: 1.1 }, exacta: { '1-3': 9 } }, { horses: [7] })) }, { ...entry, result: null }];
+  assert.deepEqual(tally(liveRows(done)), { races: 2, hits: 2, staked: 2600, back: 21960, hitRate: 1, rate: 21960 / 2600 }, '返還と結果待ちは数えない');
+  assert.deepEqual(tally(rivalRows(done)), { races: 3, hits: 1, staked: 300, back: 770, hitRate: 1 / 3, rate: 770 / 300 });
+  assert.deepEqual(tally([]), { races: 0, hits: 0, staked: 0, back: 0, hitRate: 0, rate: 0 });
 });
 
 test('合計: 結果待ちと、全部返還になったレースは数えない', () => {

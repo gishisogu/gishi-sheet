@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   dateLabel, dayAfter, direction, isOver, keepLastGood, matchHorses, newlyMatched, nextDelay, nextRace, nextToScan, noticesOf, oddsState,
-  pickBets, scanDelay, startTime, todayJst,
+  pickBets, scanDelay, starsSoon, startTime, titleOf, todayJst,
 } from '../public/lib/board.js';
 import { formatDuration, formatEv, formatOdds, formatProb } from '../public/lib/format.js';
 import { raceId } from '../public/lib/race.js';
@@ -64,6 +64,22 @@ test('裏で調べる順番: まだのレースが先、あとは待たせてい
   assert.deepEqual(pick({ [a]: -10, [b]: 20 }), near);
   assert.equal(pick({ [a]: 10, [b]: 20 }), null);
   assert.deepEqual([near, far].map((r) => scanDelay(r, cards, now)), [60_000, 300_000]);
+  assert.equal(scanDelay(near, cards, at('15:26')), 20_000, '買い目を決める前後は 20 秒ごと');
+});
+
+test('★のあるレースは、発走 10 分前から題名と知らせに出す', () => {
+  const [near, far] = [race(9, 11), race(6, 12)];
+  const cards = Object.fromEntries([card(near, '15:30'), card(far, '16:25')]);
+  const board = (r, clock) => [raceId(r), { race: r, at: at(clock), live: { slips: [{ type: 'place', num: 7 }, { type: 'exacta', num: 7, others: [1] }, { type: 'place', num: 3 }] } }];
+  const state = (clock) => ({ race: far, races: [near, far], cards, snapshot: null, boards: new Map([board(near, clock), board(far, clock)]) });
+  assert.deepEqual([starsSoon(state('15:18'), at('15:19')), titleOf(state('15:18'), at('15:19'))], [[], '期待値ボード']);
+  assert.deepEqual([starsSoon(state('15:20'), at('15:21')), titleOf(state('15:20'), at('15:21'))], [[near], '★阪神11R 複勝7・3']);
+  assert.deepEqual(starsSoon(state('15:10'), at('15:21')), [], '古いオッズのものは出さない');
+  assert.deepEqual(starsSoon(state('15:30'), at('15:31')), []);
+  const [notice] = noticesOf(state('15:20'), at('15:21'));
+  assert.deepEqual([notice.good, notice.text, notice.action, notice.race], [true, '★ 阪神11R(15:30発走)に買い目があります。', 'open', near]);
+  assert.deepEqual(noticesOf({ ...state('15:20'), race: near }, at('15:21')).filter((x) => x.good), [], 'いま見ているレースのことは知らせない');
+  assert.deepEqual(noticesOf({ ...state('15:20'), scope: 'all' }, at('15:21')).filter((x) => x.good), [], '全レースの一覧には、もう出ている');
 });
 
 test('注意: 古いオッズ、発走後、取得の失敗を黙っていない', () => {

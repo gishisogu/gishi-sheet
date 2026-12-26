@@ -520,8 +520,8 @@ function starRecord({ lives, settings }) {
       ? `いまの資金は${yen(fundsNow(settings, lives))}です。${of('place').races ? `この点数だと、運だけで回収率が±${Math.round(200 / Math.sqrt(of('place').races))}%くらい動きます。` : ''}`
       : 'まだ結果がありません。発走3分前に決まった★を自動で記録し、払戻が出ると答え合わせをします。買わずに見ているだけでも記録されます。')),
     sheet(['点数', '的中率', '回収率', '収支'], [totalRow('★の複勝', of('place')), totalRow('★の馬単', of('exacta')), of('trifecta').races > 0 && totalRow('★の3連単', of('trifecta')), totalRow('★の合計', mine),
-      totalRow('3連単の試し', of('trifecta', trial)), totalRow('開発者の方式', of('win', trial))].filter(Boolean)),
-    h('div', { className: 'block' }, h('p', null, `「3連単の試し」は、★の3連単${live.FORMS[0].points}点を、買っても買わなくても100円ずつ買ったことにした参考です。「開発者の方式」は、同じ予想で開発者の公開しているやり方どおりに単勝を100円ずつ買った場合の参考です。`)),
+      totalRow('3連単の試し', of('trifecta', trial)), totalRow('開発者風の単勝', of('win', trial))].filter(Boolean)),
+    h('div', { className: 'block' }, h('p', null, `「3連単の試し」は、★の3連単${live.FORMS[0].points}点を、買っても買わなくても100円ずつ買ったことにした参考です。「開発者風の単勝」は、オッズ6割・前日予想4割で混ぜた勝率×単勝オッズが${live.RIVAL.line.toFixed(2)}以上の馬を、100円ずつ買ったことにした参考です。混ぜる割合は開発者の画像からの推定で、公表されたものではありません。`)),
     fixed.length > 0 && h('div', { className: 'block' }, h('p', null, `★の期待値は、決めたとき平均${formatEv(mean(fixed))}、締め切り後の最終オッズでは平均${formatEv(mean(ended.flatMap((x) => x.end)))}でした(${fixed.length}点)。`)),
     starred.length > 0 && h('div', { className: 'block' }, h('ul', { className: 'results' }, starred.map(([id, x]) => {
       const back = x.result?.slips.reduce((n, y) => n + y.back + y.refund, 0);

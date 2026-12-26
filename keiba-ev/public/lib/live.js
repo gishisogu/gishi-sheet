@@ -20,7 +20,7 @@ export const MAX_ODDS = 10; // 単勝がこの倍率以上の馬は、複勝の�
 export const PARTNERS = 3; // 馬単 1着ながしの相手の数(勝率の高い順。増やすほど割が悪くなった)
 /** 3連単の形。1着は★の馬、2着と3着は勝率の高い順にこの頭数。金額が足りる中で、いちばん点数の多いものを使う。 */
 export const FORMS = [{ points: 15, seconds: 3, thirds: 6 }, { points: 10, seconds: 2, thirds: 6 }, { points: 4, seconds: 1, thirds: 5 }];
-/** 参考にした開発者の方式。公開された直前予想 65 頭分の勝率を、オッズと前日予想の掛け合わせで再現した。 */
+/** 参考にした開発者の方式。混ぜる割合は公表されていないので、公開された画像(65 頭分の勝率と、36 レース分の成績)からの推定。 */
 export const RIVAL = { odds: 0.59, before: 0.42, line: 1.1 };
 
 const MINUTE = 60_000;

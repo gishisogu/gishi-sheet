@@ -8,7 +8,7 @@ import {
 import { STERN4, evaluate } from './lib/engine.js';
 import { decodeHtml } from './lib/html.js';
 import { parseDay, parseOdds } from './lib/jv.js';
-import { HOLD, phaseOf, planRace } from './lib/plan.js';
+import { phaseOf, planRace } from './lib/plan.js';
 import { FIELDS, check, findPosts, readPrediction } from './lib/prediction.js';
 import { TRACKS, parseRaceId, raceId, raceLabel, sameRace } from './lib/race.js';
 import { alertsView, betsView, headerView, oddsView, pickerView, predictionView, settingsView } from './views.js';
@@ -162,14 +162,14 @@ function calculate(prediction, snapshot) {
 
 const due = new Map(); // 裏で次に調べてよい時刻
 
-/** 作戦の買い目。買い始める前から締切までは、出した買い目をなるべく変えない。発走したら、最後に出したものを残す。 */
+/** 作戦の買い目。買う時間に入ったら、出した買い目をなるべく変えない。発走したら、最後に出したものを残す。 */
 function decide(race, snapshot, { matched, result }) {
   const old = state.boards.get(raceId(race))?.plan ?? null;
-  const start = startOf(race, state.cards);
-  if (phaseOf(start) === 'over' || oddsState(snapshot) === 'final') return old;
+  const phase = phaseOf(startOf(race, state.cards));
+  if (phase === 'over' || oddsState(snapshot) === 'final') return old;
   if (!result || state.cards[raceId(race)]?.cancelled) return null;
   const { payout } = state.settings;
-  const hold = start && start - Date.now() < HOLD && old?.payout === payout;
+  const hold = phase !== 'before' && old?.payout === payout;
   return planRace(matched.horses, snapshot.odds, { discount: result.discount, payout, kept: hold ? old.picks : [] });
 }
 

@@ -20,9 +20,8 @@ const NEED = { fixed: { enter: 1.1, stay: 1 }, range: { enter: 1, stay: 0.95 } }
 export const needOf = (type) => (TYPES[type].range ? NEED.range : NEED.fixed);
 
 const MINUTE = 60_000;
-export const HOLD = 10 * MINUTE; // 発走まで 10 分を切ったら、出した買い目をなるべく変えない
-export const DECIDE = 6 * MINUTE; // 買い始める時刻。ゆまは発走の約 6 分前、松風は 2 分前に買い目を出していた
-export const LAST = 2 * MINUTE;
+export const DECIDE = 6 * MINUTE; // 買い目を決めて買い始める時刻。ゆまは約 6 分前、Mamba は 5 分前のオッズで決めている
+export const LAST = 2 * MINUTE; // ネット投票は発走の 1〜2 分前に締め切られる
 
 /** 買う時期。before: まだ仮 / now: 買いどき / last: 締切まぎわ / over: 発走済み */
 export function phaseOf(start, now = Date.now()) {

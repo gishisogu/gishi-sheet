@@ -150,6 +150,8 @@ test('開くだけで、きょうの全予想を読み、次のレースの買�
   await row.click();
   assert.match(await text('.detail'), /見送りの目安/);
   assert.equal(await page.locator('.new').count(), 0);
+  assert.match(await text('.plan h2'), /^作戦の買い目\s*見送り$/, '条件に合う馬券が無ければ、見送りと理由を出す');
+  assert.match(await text('.plan p'), /^条件に合う馬券がありません。いちばん近い馬連 2-11で期待値 103%\(110%から買い\)。$/);
   await page.click('#bets .chips >> text="3連単"');
   assert.equal(await page.locator('.bet').count(), Math.min(100, want.filter((b) => b.type === 'trifecta').length));
   const reads = site.requests.filter((x) => x.includes('/api/page')).length;

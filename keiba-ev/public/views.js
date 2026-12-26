@@ -121,7 +121,7 @@ function choice(label, options, value, onchange) {
 /* 作戦の買い目 */
 
 const PAYOUTS = [1000, 2000, 3000, 5000, 10000, 20000, 30000, 50000, 100000];
-const PHASES = { before: '仮', now: '買いどき', last: '締切まぎわ', over: '発走済み' };
+const PHASES = { before: '仮', now: '買いどき', last: '締切まぎわ', over: '発走済み', skip: '見送り' };
 const phaseLabel = (phase) => h('span', { className: `phase ${phase}` }, PHASES[phase]);
 /** レースの横に出す短い結果。 */
 const planLabel = (board) => (!board ? '…' : !board.plan ? '–' : board.plan.picks.length ? `${board.plan.picks.length}点` : '見送り');
@@ -134,9 +134,9 @@ function whenToBuy(start, phase) {
 }
 
 function whySkip({ close, top, near }) {
-  if (close) return `見送り。1位の馬でも勝率 ${formatProb(top)}で、どれが勝つか読めないレースです。`;
+  if (close) return `1位の馬でも勝率 ${formatProb(top)}で、どれが勝つか読めないレースです。`;
   const best = near && `いちばん近い${TYPES[near.type].label} ${near.key}で期待値 ${formatEv(near.ev)}(${formatEv(needOf(near.type).enter)}から買い)。`;
-  return `見送り。条件に合う馬券がありません。${best || ''}`;
+  return `条件に合う馬券がありません。${best || ''}`;
 }
 
 function pickList(source) {
@@ -169,7 +169,7 @@ function planPanel(actions, state) {
     if (scope === 'race') {
       const [source] = list;
       const { plan } = source;
-      const phase = phaseIn(source);
+      const phase = plan.picks.length ? phaseIn(source) : 'skip';
       body.replaceChildren(h('h2', null, '作戦の買い目', phaseLabel(phase)), ...(plan.picks.length
         ? [h('p', null, whenToBuy(startOf(source.race, cards), phase)), pickList(source), sumOf([plan])]
         : [h('p', null, whySkip(plan))]));

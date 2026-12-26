@@ -168,7 +168,7 @@ select, input, textarea {
 .picks .value { text-align: right; color: var(--go); }
 .plan .sum { text-align: right; }
 .picks + .sum { padding-top: 9px; border-top: 1px solid var(--line); }
-.plan .skip { margin-top: 14px; }
+.plan p.skip { margin-top: 14px; }
 .sum b { margin-left: 2px; font-size: 16px; color: var(--ink); }
 .title { margin: 0 0 6px; padding: 0 var(--pad); }
 
@@ -292,7 +292,7 @@ textarea { min-height: 96px; line-height: 1.4; }
 /* ---- レース選択 ---- */
 dialog { width: min(480px, calc(100vw - 24px)); max-height: 85vh; padding: 0 16px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
-.picker-head { position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center; padding: 12px 0 10px; background: var(--card); }
+.picker-head { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; padding: 12px 0 10px; background: var(--card); }
 .picker-head h2 { margin: 0; }
 .meeting { padding: 10px 0; border-top: 1px solid var(--line); }
 .meeting h3 { margin: 0 0 6px; font-size: 14px; }

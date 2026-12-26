@@ -85,8 +85,11 @@ function Update-App {
     foreach ($need in 'start.bat', 'windows/update.ps1', 'windows/server.ps1', 'windows/Server.cs', 'public/index.html', 'public/app.js') {
       if ($names -notcontains $need) { throw "$need がありません" }
     }
-    # 前の版が動いたままなら、終わらせてから入れ替える
-    try { [void](Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Method Post -Uri "http://127.0.0.1:$Port/api/quit"); Start-Sleep -Seconds 1 } catch { }
+    # 前の版が動いたままなら終わらせ、返事が無くなるまで待ってから入れ替える
+    try {
+      [void](Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Method Post -Uri "http://127.0.0.1:$Port/api/quit")
+      for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 500; [void](Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri "http://127.0.0.1:$Port/api/status") }
+    } catch { }
     Install-Files $temp $names @($lines | Select-Object -Skip 1)
     [IO.File]::WriteAllLines($versionFile, [string[]](@("$($latest.Number) $($latest.Commit)") + $names))
     Write-Host "版$($latest.Number)に入れ替えました。"

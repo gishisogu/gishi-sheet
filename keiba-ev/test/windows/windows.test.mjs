@@ -72,6 +72,7 @@ async function open(app, jv, mine, options_) {
     if (i > 150 || child.exitCode !== null) throw new Error(`起動しない\n${output}`);
     await new Promise((r) => setTimeout(r, 200));
   }
+  assert.match(output, new RegExp(`http://127\\.0\\.0\\.1:${mine}\\s`), '番号が変わると、ブラウザの中の成績の記録が見えなくなる');
   assert.equal((await get('/api/status')).status, 200);
   return { app, get, jv, stop, child, output: () => output, port: mine, again: () => open(app, jv, mine, options_) };
 }
@@ -208,7 +209,7 @@ test('start.bat を開くたびに、配られている版へ入れ替わる', o
   assert.match(readFileSync(join(second.app, 'start.bat'), 'latin1'), /rem 10\r\n$/);
   assert.equal(readFileSync(join(second.app, 'windows/memo.txt'), 'utf8'), 'mine', '自分で入れていないファイルには触らない');
   assert.equal((await second.get('/api/quit', { method: 'POST', headers: { origin: 'http://evil.example' } })).status, 403);
-  second.stop();
+  second.stop(); // ウィンドウを閉じて、すぐ開き直す
 
   publish(11, { commit: 'f'.repeat(40) }); // 中身を受け取れない版
   const third = await second.again();

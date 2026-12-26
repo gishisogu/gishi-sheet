@@ -587,8 +587,7 @@ namespace KeibaEv
             this.link = link;
             string about = Path.Combine(this.root, "..", "windows", "version.txt");
             version = File.Exists(about) ? File.ReadAllText(about).Split(' ')[0] : "";
-            listener = new TcpListener(IPAddress.Any, port);
-            listener.ExclusiveAddressUse = true;
+            listener = new TcpListener(IPAddress.Any, port); // ExclusiveAddressUse は付けない。付けると、閉じてすぐ開き直したときに同じ番号を使えない
             listener.Start();
             Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         }
@@ -774,6 +773,11 @@ namespace KeibaEv
 
     public static class Network
     {
+        public static bool IsListening(int port)
+        {
+            return IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(x => x.Port == port);
+        }
+
         /// <summary>同じ Wi-Fi の端末から見える IPv4 アドレス。仮想の接続を外すため、出口のある接続だけにする。</summary>
         public static List<string> Addresses()
         {
@@ -806,7 +810,8 @@ namespace KeibaEv
             }
             catch (NotSupportedException) { }
             WebServer server = null;
-            for (int p = port; server == null; p++)
+            Stopwatch clock = Stopwatch.StartNew();
+            for (int p = port; server == null;)
             {
                 try
                 {
@@ -820,7 +825,9 @@ namespace KeibaEv
                         if (open) Browse(p);
                         return;
                     }
-                    if (p >= port + 9) throw;
+                    // 成績の記録はブラウザが番号ごとに分けて持つので、番号はなるべく変えない。ほかのソフトが使っているときだけ次の番号にする
+                    if (clock.Elapsed.TotalSeconds < 150 && !Network.IsListening(p)) Thread.Sleep(1000); // 閉じたばかりの通信が片付くのを待つ
+                    else if (p++ >= port + 9) throw;
                 }
             }
             string line = new string('-', 60);

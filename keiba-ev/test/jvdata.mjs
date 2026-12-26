@@ -80,6 +80,14 @@ export function oddsRecords(race, odds, { time = `${race.date.slice(4)}0318`, ki
   return Buffer.concat([...list].filter(([type]) => !only || only.includes(type)).map(([, { record }]) => record));
 }
 
+/** 確定した 1 レース分(出馬表・払戻・3連単を除く最終オッズ)。過去のデータとして届く形。 */
+export const settledRecords = (race, { names, odds, paid, day = {}, pay = {} }) => Buffer.concat([
+  dayRecords(race, { names, ...day }), payoutRecord(race, paid, pay), oddsRecords(race, odds, { time: '00000000', kind: '5', only: ['O1', 'O2', 'O3', 'O4', 'O5'] }),
+]);
+
+/** 時系列オッズ。list は [時刻(1542 など), オッズ] の並び。 */
+export const trendRecords = (race, list) => Buffer.concat(list.map(([clock, odds]) => oddsRecords(race, odds, { time: `${race.date.slice(4)}${clock}`, only: ['O1'] })));
+
 /** 払戻(HR)。paid は { win: { 3: 7.7 }, bracket: { '3-5': 12.3 }, … }(倍率)、void_ は不成立、consolation は特払になった券種。 */
 export function payoutRecord(race, paid, { kind = '2', void_ = [], consolation = {}, horses = [], frames = [], pairs = [] } = {}) {
   const { record, put } = blank('HR', race, kind);

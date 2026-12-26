@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -111,9 +112,10 @@ namespace KeibaEv
                 }
             }
             if (request[0] == "SETUP") return "ERR JVSetUIProperties " + Call("JVSetUIProperties");
-            return Fetch(request[0], request[1], request[2]);
+            return request[0] == "RACE" ? FetchStored(request[0], request[1], request[2]) : Fetch(request[0], request[1], request[2]);
         }
 
+        /// <summary>速報データ(出馬表・オッズ・時系列オッズ)を読む。</summary>
         private static string Fetch(string spec, string key, string method)
         {
             int opened = Call("JVRTOpen", spec, key);
@@ -129,33 +131,93 @@ namespace KeibaEv
             }
             var data = new MemoryStream();
             var files = new HashSet<string>();
-            int read;
+            int read = ReadAll(method, null, data, files);
+            Call("JVClose");
+            // 手元に残った速報ファイルを消し、次も必ずサーバーから最新を取らせる
+            foreach (string file in files) Call("JVFiledelete", file);
+            if (read < 0) return "ERR JVRead " + read;
+            return "OK " + Convert.ToBase64String(data.ToArray());
+        }
+
+        // 過去のデータのうち使う種別: レース・馬・払戻と、3連単(O6)を除く確定オッズ
+        private static readonly HashSet<string> Wanted = new HashSet<string> { "RA", "SE", "HR", "O1", "O2", "O3", "O4", "O5" };
+
+        /// <summary>確定した成績とオッズを、出た時期(開始-終了)を決めて読む。JV-Link が手元に残すファイルは、ほかのソフトも使うので消さない。</summary>
+        private static string FetchStored(string spec, string period, string method)
+        {
+            int files;
+            int opened = Open(spec, period, out files);
+            if (opened == -202)
+            {
+                Call("JVClose");
+                opened = Open(spec, period, out files);
+            }
+            if (opened != 0)
+            {
+                Call("JVClose");
+                return "ERR JVOpen " + opened;
+            }
+            int done = 0; // 全部ダウンロードし終わるまで、読み始めてはいけない決まり
+            while (files > 0 && (done = Call("JVStatus")) >= 0 && done < files) Thread.Sleep(200);
+            if (done < 0)
+            {
+                Call("JVClose");
+                return "ERR JVStatus " + done;
+            }
+            var data = new MemoryStream();
+            var broken = new HashSet<string>();
+            int read = ReadAll(method, Wanted, data, broken);
+            Call("JVClose");
+            if (read < 0)
+            {
+                foreach (string file in broken) Call("JVFiledelete", file); // 壊れたファイルは消し、次に取り直させる
+                return "ERR JVRead " + read;
+            }
+            return "OK " + Convert.ToBase64String(data.ToArray());
+        }
+
+        private static int Open(string spec, string period, out int files)
+        {
+            object[] args = { spec, period, 1, 0, 0, "" };
+            var byRef = new ParameterModifier(6);
+            byRef[3] = byRef[4] = byRef[5] = true;
+            int opened = Convert.ToInt32(type.InvokeMember("JVOpen", BindingFlags.InvokeMethod, null, link, args, new[] { byRef }, CultureInfo.InvariantCulture, null));
+            files = Convert.ToInt32(args[4]);
+            return opened;
+        }
+
+        /// <summary>
+        /// 開いたデータを最後まで読み、0 か、失敗の番号(負)を返す。wanted があれば、ほかの種別のファイルは読み飛ばす。
+        /// files には読んだファイルの名前を入れる。wanted があるときは、失敗したファイルの名前だけ。
+        /// </summary>
+        private static int ReadAll(string method, HashSet<string> wanted, MemoryStream data, HashSet<string> files)
+        {
             int waits = 0;
             while (true)
             {
                 byte[] record;
                 string file;
-                read = Read(method, out record, out file);
-                if (file.Length > 0) files.Add(file);
-                if (read == 0) break;              // すべて読み終えた
+                int read = Read(method, out record, out file);
+                if (file.Length > 0 && (wanted == null || read < -3)) files.Add(file);
+                if (read == 0) return 0;           // すべて読み終えた
                 if (read == -1) continue;          // 次のファイルへ
                 if (read == -3 && waits++ < 100)   // ダウンロード中
                 {
                     Thread.Sleep(200);
                     continue;
                 }
-                if (read < 0) break;
+                if (read < 0) return read;
+                if (wanted != null && !wanted.Contains(Encoding.ASCII.GetString(record, 0, 2)))
+                {
+                    Call("JVSkip"); // 1 つのファイルには 1 種別しか入っていない
+                    continue;
+                }
                 int length = 0; // 1 件は改行で終わる。その後ろに前の残りがあっても使わない
                 while (length < record.Length && record[length] != 0 && record[length] != 10 && record[length] != 13) length++;
                 data.Write(record, 0, length);
                 data.WriteByte(13);
                 data.WriteByte(10);
             }
-            Call("JVClose");
-            // 手元に残った速報ファイルを消し、次も必ずサーバーから最新を取らせる
-            foreach (string file in files) Call("JVFiledelete", file);
-            if (read < 0) return "ERR JVRead " + read;
-            return "OK " + Convert.ToBase64String(data.ToArray());
         }
 
         /// <summary>
@@ -220,8 +282,8 @@ namespace KeibaEv
             workers = new Worker[shells.Length];
         }
 
-        /// <summary>速報データを取る。同じ内容は seconds 秒のあいだ取り直さない。</summary>
-        public byte[] Get(string spec, string key, int seconds)
+        /// <summary>データを取る。同じ内容は seconds 秒のあいだ取り直さない。返事は patience 秒まで待つ。</summary>
+        public byte[] Get(string spec, string key, int seconds, int patience = AnswerSeconds)
         {
             lock (turn)
             {
@@ -234,7 +296,7 @@ namespace KeibaEv
                     entry = new Kept();
                     try
                     {
-                        entry.Body = Load(id);
+                        entry.Body = Load(id, patience);
                     }
                     catch (Problem problem)
                     {
@@ -268,7 +330,7 @@ namespace KeibaEv
             thread.Start();
         }
 
-        private byte[] Load(string request)
+        private byte[] Load(string request, int patience)
         {
             Problem reason = null;
             int first = current;
@@ -277,7 +339,7 @@ namespace KeibaEv
                 int index = (first + i) % shells.Length;
                 try
                 {
-                    byte[] body = AskWithRetry(index, request);
+                    byte[] body = AskWithRetry(index, request, patience);
                     current = index;
                     return body;
                 }
@@ -297,7 +359,7 @@ namespace KeibaEv
             throw reason;
         }
 
-        private byte[] AskWithRetry(int index, string request)
+        private byte[] AskWithRetry(int index, string request, int patience)
         {
             Stopwatch clock = Stopwatch.StartNew();
             bool changed = false;
@@ -309,7 +371,7 @@ namespace KeibaEv
                     workers[index] = null;
                 }
                 if (workers[index] == null) workers[index] = new Worker(shells[index], script);
-                string answer = workers[index].Ask(request + " " + method, AnswerSeconds);
+                string answer = workers[index].Ask(request + " " + method, patience);
                 if (answer != null && answer.StartsWith("OK ")) return Convert.FromBase64String(answer.Substring(3));
                 bool crashed = answer == null ? workers[index].Exited : answer.StartsWith("EXC ");
                 Problem problem = answer == null ? NoAnswer(workers[index]) : Explain(answer);
@@ -498,6 +560,73 @@ namespace KeibaEv
         }
     }
 
+    /// <summary>過去のデータと、検証の結果の置き場。一度取った過去のデータは、次から JRA-VAN に取りに行かない。</summary>
+    public sealed class Shelf
+    {
+        private readonly object turn = new object(); // 書いている途中のものを読まない
+        private readonly string folder;
+
+        public Shelf()
+        {
+            string home = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            folder = Path.Combine(string.IsNullOrEmpty(home) ? Path.GetTempPath() : home, "keiba-ev", "past");
+        }
+
+        /// <summary>置いてあればそれを、無ければ load で取って置いてから返す。</summary>
+        public byte[] Get(string name, Func<byte[]> load)
+        {
+            byte[] body = Find(name);
+            if (body == null)
+            {
+                body = load();
+                Put(name, body);
+            }
+            return body;
+        }
+
+        /// <summary>置いてある中身。無いか、壊れて読めなければ null。</summary>
+        public byte[] Find(string name)
+        {
+            try
+            {
+                string path = Path.Combine(folder, name + ".gz");
+                lock (turn)
+                {
+                    if (!File.Exists(path)) return null;
+                    using (var zip = new GZipStream(File.OpenRead(path), CompressionMode.Decompress))
+                    {
+                        var all = new MemoryStream();
+                        zip.CopyTo(all);
+                        return all.Length > 0 ? all.ToArray() : null;
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (InvalidDataException) { }
+            catch (UnauthorizedAccessException) { }
+            return null;
+        }
+
+        /// <summary>置く。書けなくても、今回の分は使えるので続ける。</summary>
+        public void Put(string name, byte[] body)
+        {
+            string path = Path.Combine(folder, name + ".gz");
+            string part = path + ".part"; // 途中で切れても、読めないファイルを残さない
+            try
+            {
+                lock (turn)
+                {
+                    Directory.CreateDirectory(folder);
+                    using (var zip = new GZipStream(File.Create(part), CompressionMode.Compress)) zip.Write(body, 0, body.Length);
+                    File.Delete(path);
+                    File.Move(part, path);
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     /// <summary>予想ページを取ってくる。決まったサイトの https だけ。</summary>
     public static class PredictionPage
     {
@@ -578,6 +707,7 @@ namespace KeibaEv
         private readonly string root;
         private readonly string version; // 入れ替えて入れた版の番号(update.ps1 が書く)。無ければ空
         private readonly JvLink link;
+        private readonly Shelf shelf = new Shelf();
         private readonly TcpListener listener;
         public readonly int Port;
 
@@ -620,7 +750,7 @@ namespace KeibaEv
                     Reply reply;
                     try
                     {
-                        reply = Answer(first[0], first[1], headers, local);
+                        reply = Answer(first[0], first[1], headers, local, stream);
                     }
                     catch (Problem problem)
                     {
@@ -675,6 +805,20 @@ namespace KeibaEv
             return first.Length == 3 && first[1].StartsWith("/", StringComparison.Ordinal) ? first : null;
         }
 
+        private static byte[] ReadBody(Stream stream, Dictionary<string, string> headers)
+        {
+            string length;
+            int size;
+            if (!headers.TryGetValue("Content-Length", out length) || !int.TryParse(length, out size) || size < 1 || size > 8000000) throw new Problem(400, "body", "中身がありません。");
+            var body = new byte[size];
+            for (int at = 0, read; at < size; at += read)
+            {
+                read = stream.Read(body, at, size - at);
+                if (read == 0) throw new IOException();
+            }
+            return body;
+        }
+
         private static void Send(Stream stream, Reply reply, bool headOnly)
         {
             var head = new StringBuilder("HTTP/1.1 " + reply.Status + " " + (reply.Status < 300 ? "OK" : "Error") + "\r\n");
@@ -688,7 +832,7 @@ namespace KeibaEv
             stream.Flush();
         }
 
-        private Reply Answer(string method, string target, Dictionary<string, string> headers, bool local)
+        private Reply Answer(string method, string target, Dictionary<string, string> headers, bool local, Stream stream)
         {
             string host;
             headers.TryGetValue("Host", out host);
@@ -698,12 +842,13 @@ namespace KeibaEv
             int mark = target.IndexOf('?');
             string path = Uri.UnescapeDataString(mark < 0 ? target : target.Substring(0, mark));
             Dictionary<string, string> query = Query(mark < 0 ? "" : target.Substring(mark + 1));
-            if (method == "POST" && (path == "/api/setup" || path == "/api/quit"))
+            if (method == "POST" && (path == "/api/setup" || path == "/api/quit" || path == "/api/study"))
             {
                 string origin;
-                if (!local || (headers.TryGetValue("Origin", out origin) && origin != "http://" + host)) throw new Problem(403, "setup", "この操作は、このソフトを動かしているパソコンでだけできます。");
+                OnlyHere(local && (!headers.TryGetValue("Origin", out origin) || origin == "http://" + host));
                 if (path == "/api/setup") link.OpenSetup();
-                else new Thread(Quit).Start();
+                else if (path == "/api/quit") new Thread(Quit).Start();
+                else shelf.Put("study", ReadBody(stream, headers));
                 return Json("{}");
             }
             if (method != "GET" && method != "HEAD") throw new Problem(405, "method", "この操作はできません。");
@@ -715,6 +860,16 @@ namespace KeibaEv
                     return Data(link.Get("0B15", Need(query, "date", @"^20\d{6}$"), 120));
                 case "/api/odds":
                     return Data(link.Get("0B30", Need(query, "race", @"^20\d{10}$"), 10));
+                case "/api/past": // 確定した成績と最終オッズ。from から to(どちらも日付)までに出たもの
+                    OnlyHere(local);
+                    string period = Need(query, "from", @"^20\d{6}$") + "000000-" + Need(query, "to", @"^20\d{6}$") + "000000";
+                    return Data(shelf.Get("RACE_" + period, () => link.Get("RACE", period, 0, 120)));
+                case "/api/trend": // 発走前のオッズの動き
+                    OnlyHere(local);
+                    string race = Need(query, "race", @"^20\d{10}$");
+                    return Data(shelf.Get("0B41_" + race, () => link.Get("0B41", race, 0)));
+                case "/api/study": // 過去のオッズで検証した結果。パソコンの画面が置き、iPhone からも読む
+                    return Json(Encoding.UTF8.GetString(shelf.Find("study") ?? new byte[] { 123, 125 }));
                 case "/api/page":
                     string charset;
                     byte[] page = PredictionPage.Load(Need(query, "url", @"^.{1,2000}$"), out charset);
@@ -728,6 +883,11 @@ namespace KeibaEv
         {
             Thread.Sleep(300);
             Environment.Exit(0);
+        }
+
+        private static void OnlyHere(bool local)
+        {
+            if (!local) throw new Problem(403, "local", "この操作は、このソフトを動かしているパソコンでだけできます。");
         }
 
         private static Reply Json(string body)

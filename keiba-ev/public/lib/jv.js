@@ -42,6 +42,7 @@ export function records(bytes) {
   for (let i = 0; i <= bytes.length; i++) {
     if (i < bytes.length && !(bytes[i] === 13 && bytes[i + 1] === 10)) continue;
     const body = bytes.subarray(from, i);
+    const raw = bytes.subarray(from, i + 2);
     from = i + 2;
     i++;
     if (body.length < 27) continue;
@@ -53,6 +54,7 @@ export function records(bytes) {
       kind: text(3, 1), // データ区分
       race: { date: text(12, 8), track: +text(20, 2), number: +text(26, 2) },
       whole: body.length + 2 === LENGTH[type],
+      raw,
       text,
       name: (at, length) => sjis.decode(body.subarray(at - 1, at - 1 + length)).replace(/[\s\u3000]+$/, '') || null,
     });

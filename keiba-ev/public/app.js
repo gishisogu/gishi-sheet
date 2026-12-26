@@ -14,7 +14,8 @@ import { DECIDE, READY, liveEntry, liveModel, slipsOf } from './lib/live.js';
 import { BUY, phaseOf, planRace, stakeFor } from './lib/plan.js';
 import { FIELDS, check, findPosts, readPrediction } from './lib/prediction.js';
 import { TRACKS, parseRaceId, raceId, raceLabel, sameRace } from './lib/race.js';
-import { alertsView, betsView, headerView, oddsView, pickerView, predictionView, recordView, settingsView } from './views.js';
+import { createStudy } from './lib/study.js';
+import { alertsView, betsView, headerView, oddsView, pickerView, predictionView, recordView, settingsView, studyView } from './views.js';
 
 const STORE = 'keiba-ev';
 const RECORDS = 'keiba-ev-records'; // 枠連の成績の記録
@@ -373,6 +374,40 @@ async function checkEnds(now = Date.now()) {
   scanning = false;
 }
 
+/* ---------- 過去のオッズでの検証 ---------- */
+
+/** レース中(きょうの最初の発走の 30 分前から最後の発走まで)なら、その終わりの時刻。JRA-VAN からは 1 件ずつしか取れないので、オッズの更新と取り合いにしない。 */
+async function racingUntil() {
+  const today = todayJst();
+  await loadDay(today).catch(() => {});
+  const starts = Object.values(state.cards).filter((c) => c.race.date === today && !c.cancelled).map((c) => startOf(c.race, state.cards)).filter(Boolean);
+  const end = Math.max(...starts) + 5 * 60_000;
+  return starts.length && Date.now() > Math.min(...starts) - 30 * 60_000 && Date.now() < end ? end : null;
+}
+
+const past = createStudy({
+  load: async (path) => (await api(path, { signal: AbortSignal.timeout(300_000) })).bytes,
+  save: (data) => api('/api/study', { method: 'POST', body: JSON.stringify(data) }).catch(() => {}),
+  today: todayJst,
+  hold: racingUntil,
+  changed: () => showStudy(state),
+});
+state.study = past.study;
+state.remaining = past.remaining;
+
+/** パソコンに置いてある検証の結果を読む。 */
+const loadStudy = async () => past.open(JSON.parse(new TextDecoder().decode((await api('/api/study')).bytes)));
+
+/** 始める。同じパソコンで開いている 2 つの画面が、同時に進めないようにする。 */
+function startStudy(options) {
+  if (past.study.running) return past.start(options);
+  return navigator.locks.request('study', { ifAvailable: true }, async (lock) => {
+    if (!lock) return past.leave();
+    await loadStudy().catch(() => {}); // ほかの画面で進めた分があれば、その続きから
+    return past.start(options);
+  });
+}
+
 let phases = '';
 let resultsAt = 0; // 結果とパソコン側の様子を次に調べる時刻
 const isHidden = () => document.visibilityState !== 'visible';
@@ -403,6 +438,7 @@ function tick() {
     resultsAt = now + 60_000;
     for (const date of waitingDays(now)) loadDay(date).catch(() => {});
     askServer().catch(() => {});
+    if (document.body.dataset.view === 'record') loadStudy().catch(() => {});
   }
   if (state.loading) return;
   const late = state.nextAt && now >= state.nextAt;
@@ -550,6 +586,9 @@ const actions = {
       render();
     }
   },
+  startStudy,
+  stopStudy: past.stop,
+  setStudyLimit: past.setLimit,
   async openSetup() {
     await api('/api/setup', { method: 'POST' }).catch(() => {});
   },
@@ -606,11 +645,14 @@ async function keepAwake() {
 const root = (id) => document.getElementById(id);
 const header = headerView(actions);
 const openPicker = pickerView(actions);
+const showRecord = recordView(root('record'));
+const showStudy = studyView(root('record'), actions); // 成績の下に続ける
 const views = [
   betsView(root('bets'), actions, state),
   oddsView(root('odds'), actions),
   predictionView(root('prediction'), actions, state),
-  recordView(root('record')),
+  showRecord,
+  showStudy,
   settingsView(root('settings'), actions, state),
 ];
 
@@ -639,7 +681,9 @@ async function begin() {
   render();
   keepAwake();
   setInterval(tick, 1000);
-  askServer().catch(() => {});
+  Promise.all([askServer(), loadStudy()]).then(() => {
+    if (state.server.local && past.study.on && past.remaining().length) startStudy();
+  }).catch(() => {});
   const today = todayJst();
   const { races } = state;
   if (races.length) {

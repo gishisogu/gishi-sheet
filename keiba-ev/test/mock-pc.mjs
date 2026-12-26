@@ -10,7 +10,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 export const problem = (status, code, error, setup = false) => ({ status, body: { error, code, setup } });
 export const NOT_YET = problem(404, '-1', 'データがまだありません。');
 
-/** site は { status, day(date), odds(raceId), page(url) }。返すのは中身(Buffer か文字列)か problem()。 */
+/** site は { status, day(date), odds(raceId), page(url), past(from, to), trend(raceId), study(保存した検証の結果) }。関数が返すのは中身(Buffer か文字列)か problem()。 */
 export async function startMockPc(site) {
   site.requests = [];
   const answers = {
@@ -18,6 +18,9 @@ export async function startMockPc(site) {
     '/api/day': (q) => site.day(q.get('date')),
     '/api/odds': (q) => site.odds(q.get('race')),
     '/api/page': (q) => site.page(q.get('url')),
+    '/api/past': (q) => site.past(q.get('from'), q.get('to')),
+    '/api/trend': (q) => site.trend(q.get('race')),
+    '/api/study': (q, sent) => { if (sent) site.study = sent; return site.study ?? '{}'; },
     '/api/setup': () => '{}',
   };
   const server = createServer(async (request, response) => {
@@ -25,7 +28,9 @@ export async function startMockPc(site) {
     const send = (status, body, type) => { response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', connection: 'close' }); response.end(body); };
     if (pathname.startsWith('/api/')) {
       site.requests.push(`${request.method} ${pathname}?${searchParams}`);
-      const answer = answers[pathname](searchParams);
+      let sent = '';
+      for await (const part of request.setEncoding('utf8')) sent += part;
+      const answer = answers[pathname](searchParams, sent);
       if (answer?.body) send(answer.status, JSON.stringify(answer.body), 'application/json');
       else {
         response.setHeader('x-source-charset', 'utf-8');

@@ -9,8 +9,10 @@ import { comma, formatDuration, formatEv, formatOdds, formatOnce, formatProb, fo
 import { byGrade, liveRows, rivalRows, summarize, swing, tally } from './lib/ledger.js';
 import * as live from './lib/live.js';
 import { BUY, DECIDE, GRADES, LAST, PAST, phaseOf, staleFrames } from './lib/plan.js';
+import { BANDS, LEARNED, SET_AT, report } from './lib/past.js';
 import { FIELDS } from './lib/prediction.js';
 import { TRACKS, parseRaceId, raceId, raceLabel, sameRace } from './lib/race.js';
+import { ALL } from './lib/study.js';
 
 /** 要素を作る。文字は必ずテキストとして入れるので、外から来た文字列が HTML として動くことはない。 */
 export function h(tag, props, ...children) {
@@ -560,6 +562,93 @@ export function recordView(root) {
     const { lives, records, settings } = state;
     update(stars, [Object.entries(lives).map(([id, x]) => [id, x.result, x.end, costOf(x.slips)]), settings.funds, settings.fundsAt], () => starRecord(state));
     update(grades, Object.entries(records).map(([id, x]) => [id, x.result, x.total, x.grade]), () => gradeRecord(state));
+  };
+}
+
+/* 過去のオッズで確かめる */
+
+const longDate = (date) => `${+date.slice(0, 4)}年${+date.slice(4, 6)}月${+date.slice(6)}日`;
+/** 試した成績の 1 行。1 点も無ければ「–」にする。 */
+const triedCells = (x) => (x.count ? [comma(x.count), formatProb(x.hitRate), rateCell(x.rate), `±${Math.round(x.error * 100)}%`] : ['0', '–', '–', '–']);
+/** いま使っている決まりの行を太字にする。 */
+const main = (on, row) => {
+  row.classList.toggle('main', on);
+  return row;
+};
+const BOUGHT = new Set(['place', 'exacta', 'bracket']); // 買い目に出している券種
+
+function studyReport({ from, to, races, trends, minutes, tickets, drift, growth, pools, grades }, { funds, pace }) {
+  const rule = minutes.find((x) => x.rule);
+  const percent = (x) => `${Math.round(x * 100)}%`;
+  const bands = BANDS.map((x, i) => (i === 0 ? `${percent(BANDS[1])}未満` : BANDS[i + 1] ? `${percent(x)}〜` : `${percent(x)}以上`));
+  const block = (title, ...texts) => h('div', { className: 'block' }, title && h('h3', null, title), ...texts.map((x) => h('p', null, x)));
+  return [
+    block('★の複勝は、いつのオッズで決めるとよいか',
+      `${longDate(from)}から${longDate(to)}までの、平地で8頭以上の${comma(races)}レースで計算しました(発走前のオッズの動きが分かるのは${comma(trends)}レース)。払戻は実際のものです。`,
+      ...(drift ? [`発走${rule.minutes}分前に決めた★の期待値は平均${formatEv(drift.decided)}で、同じ馬の締め切り後の期待値は平均${formatEv(drift.end)}でした。`] : []),
+      '太字がいまの決まりです。差が誤差(±)より小さければ、どれがよいかはまだ決められません。「使ったオッズ」は、そのとき手に入ったいちばん新しいオッズが、平均で発走の何分前のものだったかです。'),
+    sheet(['使ったオッズ', '点数', ...PAST_HEADS], minutes.map((x) => main(x.rule, bodyRow(x.minutes ? `${x.minutes}分前` : '最終オッズ', !x.minutes ? '締切後' : x.age == null ? '–' : `${x.age.toFixed(1)}分前`, ...triedCells(x))))),
+    block(`${rule.minutes}分前に決めた★から、何を買うとよいか`, '「頭へ」は、勝ちそうな順にその数の相手へ流し、どの組も同じ額ずつ買った場合です。太字は、いま買い目に出している券種です。'),
+    sheet(['点数', ...PAST_HEADS], tickets.map((x) => main(BOUGHT.has(x.type), bodyRow(x.label, ...triedCells(x))))),
+    ...(growth.length ? [
+      block(`資金${yen(funds)}は、いくらになっていたか`, `${rule.minutes}分前に決めた★の複勝と馬単を、資金に対する割合で買い続けた場合(複利)です。「最大の落ち込み」は、途中でいちばん増えたときから、どれだけ減ったかです。`),
+      sheet(['最後の資金', '倍率', '最大の落ち込み'], growth.map((x) => main(x.key === pace, bodyRow(x.label, yen(x.funds), rateCell(x.funds / funds), `−${percent(x.drop)}`)))),
+    ] : []),
+    h('details', null, h('summary', null, '券種ごとの、期待値と実際の回収率'),
+      block(null, '単勝オッズから出した的中率と、それぞれの券種の最終オッズで期待値を計算し、その高さごとに、当たりやすい組ほど多く買った場合の回収率です。期待値の高い列でも回収率が低い券種は、オッズの見かけほど得になりません。太字は、いま買い目に出している券種です。'),
+      sheet([`${formatEv(live.LINE)}以上の合計`, '誤差', ...bands], pools.map((x) => main(BOUGHT.has(x.type), bodyRow(x.label, x.good.count ? rateCell(x.good.rate) : '–', x.good.count ? `±${percent(x.good.error)}` : '–',
+        ...x.bands.map((b) => (b.count ? formatEv(b.rate) : '–'))))))),
+    h('details', null, h('summary', null, '枠連の設定ごとの成績'),
+      ...[['early', `発走${SET_AT}分前に決めた場合`, '妥当なオッズは、単勝オッズから出しています(馬連の途中のオッズは取っていません)。'],
+        ['final', '最終オッズで決めた場合', '妥当なオッズは、馬連のオッズから出しています。']].flatMap(([at, title, text]) => [
+        block(title, text), sheet(['レース', ...PAST_HEADS], grades.map((x) => bodyRow(`設定${x.grade}`, ...triedCells(x[at]))))])),
+  ];
+}
+
+export function studyView(root, actions) {
+  const status = h('p', { role: 'status' });
+  const bar = h('progress', { max: 1, 'aria-label': '進み具合' });
+  const start = button('始める', () => actions.startStudy(), 'button main');
+  const hurry = button('いますぐ進める', () => actions.startStudy({ atOnce: true }));
+  const stop = button('止める', actions.stopStudy);
+  const limit = h('select', { onchange: () => actions.setStudyLimit(limit.value) }, h('option', { value: LEARNED }, `${longDate(LEARNED)}まで`), h('option', { value: ALL }, 'きのうまで全部'));
+  const about = h('div', null, h('label', null, '確かめるレース', limit),
+    h('p', null, `${longDate(LEARNED)}より後のレースは、買い方を決めるのに使っていません。決めたあとの答え合わせに取っておけるよう、はじめは外してあります。`));
+  const results = h('div');
+  root.append(h('div', { className: 'block study' }, h('h2', null, '過去のオッズで確かめる'),
+    h('p', null, 'JRA-VAN に残っている約1年分の確定オッズと払戻、発走前のオッズの動きを取り、「その時刻のオッズで決めて買っていたらどうなったか」を計算します。前日予想は混ぜず、オッズだけで決めます。'),
+    status, bar, h('div', { className: 'row' }, start, hurry, stop), about), results);
+  let drawn = null;
+  return ({ study, server, settings, remaining }) => {
+    const { running, elsewhere, holding, error, step, stale, days } = study;
+    const some = Object.keys(days).length > 0;
+    const rest = remaining();
+    const left = step?.left == null ? '' : `・残り約${formatDuration(step.left)}`;
+    status.textContent = !server.local ? (some ? `パソコンで計算した結果です。${rest.length ? `あと${rest.length}週分あります。` : ''}` : 'パソコンの画面の「成績」で始めてください。結果はここにも出ます。')
+      : holding ? `レース中はオッズの更新を優先するので、${clockJst(holding)}ごろから進めます。`
+      : running && error ? `${error.message}自動で試し直しています。`
+      : running ? (step ? `${step.weeks}週のうち${step.week}週目${step.date ? `(${dateLabel(step.date)} ${step.done}/${step.races}レース)` : 'の成績とオッズを受け取っています'}${left}` : '準備しています。')
+      : !rest.length ? 'すべて計算しました。'
+      : elsewhere ? 'ほかの画面で計算しています。'
+      : error ? `途中で止まりました。${error.message}`
+      : some ? `あと${rest.length}週分あります。続きから始められます。`
+      : stale ? '計算のしかたが新しくなったので、計算し直します。取ったデータは残っているので、前より早く終わります。'
+      : 'はじめは1時間前後かかる見込みです。途中で画面を閉じても、次に開いたときに続きから進みます。';
+    bar.hidden = !running || !step;
+    if (step) bar.value = (step.week - 1 + (step.races ? step.done / step.races : 0)) / step.weeks;
+    start.hidden = !server.local || running || !rest.length;
+    start.textContent = some ? '続きから始める' : '過去のオッズを取って計算する';
+    hurry.hidden = !holding;
+    stop.hidden = !running;
+    limit.value = study.limit;
+    about.hidden = !server.local || running;
+    const key = JSON.stringify([Object.keys(days), study.limit, settings.funds, settings.pace]);
+    if (key === drawn) return;
+    drawn = key;
+    const made = report(days, study.limit, settings.funds);
+    const opened = [...results.querySelectorAll('details')].map((x) => x.open); // 計算が進んで書き直しても、開いた所は開いたままにする
+    results.replaceChildren(...(made ? studyReport(made, settings) : []));
+    results.querySelectorAll('details').forEach((x, i) => { x.open = Boolean(opened[i]); });
   };
 }
 

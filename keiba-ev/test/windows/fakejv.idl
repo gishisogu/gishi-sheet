@@ -12,6 +12,9 @@ interface IJVLink : IDispatch
   [id(5)] HRESULT JVClose([out, retval] long* result);
   [id(6)] HRESULT JVFiledelete([in] BSTR filename, [out, retval] long* result);
   [id(7)] HRESULT JVGets([in, out] VARIANT* buff, [in] long size, [out] BSTR* filename, [out, retval] long* result);
+  [id(8)] HRESULT JVOpen([in] BSTR dataspec, [in] BSTR fromtime, [in] long option, [in, out] long* readcount, [in, out] long* downloadcount, [out] BSTR* lastfiletimestamp, [out, retval] long* result);
+  [id(9)] HRESULT JVStatus([out, retval] long* result);
+  [id(10)] HRESULT JVSkip();
 };
 
 [uuid(5C2D3B52-7F0B-4B63-9A0B-6A2B1C0E7A02), version(1.0)]

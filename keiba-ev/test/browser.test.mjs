@@ -7,9 +7,10 @@ import { TYPES, evaluate } from '../public/lib/engine.js';
 import { parseOdds } from '../public/lib/jv.js';
 import { liveModel } from '../public/lib/live.js';
 import { planRace } from '../public/lib/plan.js';
+import { VERSION } from '../public/lib/past.js';
 import { parseRaceId, raceId } from '../public/lib/race.js';
 import { SITE, blogPage, topPage } from './blog.mjs';
-import { dayRecords, oddsRecords, payoutRecord } from './jvdata.mjs';
+import { dayRecords, oddsRecords, payoutRecord, settledRecords, trendRecords } from './jvdata.mjs';
 import { makeMarket, videoField } from './market.mjs';
 import { NOT_YET, problem, startMockPc } from './mock-pc.mjs';
 
@@ -86,7 +87,12 @@ const site = {
     return oddsRecords(parseRaceId(id), marketOf(parseRaceId(id), mine ? site.shift : 0).odds, { time: `1226${site.time}`, ...(mine && { kind: site.kind, scratched: site.scratched, only: site.only }) });
   },
   page: (url) => site.down ?? pages.get(url) ?? problem(502, 'http', 'ページを読めません(HTTP 404)。'),
+  past: (from) => (PAST[from] ? settledRecords(PAST[from], { names: LETTERS.split(''), odds: market.odds, paid: { win: { 2: 3.2 }, place: { 2: 1.9 }, exacta: { '2-4': 12 } } }) : NOT_YET),
+  trend: (id) => trendRecords(parseRaceId(id), [['1539', market.odds], ['1541', { ...market.odds, place: { ...market.odds.place, 2: market.odds.place[2].map((x) => x * 1.4) } }]]),
 };
+/** 過去のデータとして届くレース。10 月の 2 週と、買い方を決めたあとの 1 週。 */
+const PAST = Object.fromEntries([['20261005', '20261004'], ['20260928', '20260927'], ['20261221', '20261220']].map(([from, date]) => [from, { ...race(6, 11), date }]));
+const market = makeMarket(field);
 
 let browser;
 let pc;
@@ -134,8 +140,8 @@ before(async () => {
   [browser, pc] = await Promise.all([engine.launch(), startMockPc(site)]);
 });
 beforeEach(() => {
-  site.status.version = '3';
-  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, results: {}, plain: false, jump: null, star: {}, requests: [] });
+  Object.assign(site.status, { version: '3', local: true });
+  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, study: null, results: {}, plain: false, jump: null, star: {}, requests: [] });
   errors = [];
 });
 after(async () => {
@@ -561,6 +567,49 @@ test('表の貼り付けと、数字の手直しで計算できる。直した�
   await page.waitForFunction(() => '202612260612' in JSON.parse(localStorage['keiba-ev']).predictions); // 足りないレースの予想だけ読み足す
   await show('prediction');
   assert.equal(await box.inputValue(), '60');
+  assert.deepEqual(errors, []);
+});
+
+test('過去のオッズで確かめる: レース中は待ち、閉じても続きから進み、結果は iPhone にも出る', options, async () => {
+  const status = '.study > [role=status]';
+  const reads = () => site.requests.filter((x) => /past|trend/.test(x)).length;
+  await openRace();
+  await show('record');
+  assert.match(await text(status), /^はじめは1時間前後かかる見込みです。/);
+  await page.click('text=過去のオッズを取って計算する');
+  await until(status, '16:15ごろから進めます');
+  await pass(20);
+  assert.equal(reads(), 0, 'オッズの更新と取り合いにしない');
+  await page.click('text=いますぐ進める');
+  await pass(16);
+  await until(status, '^すべて計算しました。$');
+  assert.equal(reads(), 42 + 2);
+  const table = (n) => page.locator('#record > div').last().locator('.record').nth(n).innerText();
+  assert.match(await table(0), /3分前\s+4.0分前\s+2\s+100.0%\s+190%\s+±0%\s+1分前\s+4.0分前\s+2/);
+  assert.match(await table(0), /5分前\s+6.0分前\s+0\s+–\s+–\s+–/);
+  assert.match(await table(1), /複勝\s+2\s+100.0%\s+190%.*\s+馬単 3頭へ\s+2\s+100.0%\s+400%/);
+  assert.match(await table(2), /控えめ\s+101,800円\s+101%\s+−0%/);
+
+  // 買い方を決めたあとのレースも足す。途中で閉じて、レースが終わってから開くと、続きから進む
+  await page.selectOption('.study select', 'きのうまで全部');
+  await until(status, 'あと10週分あります');
+  const saved = { ...JSON.parse(site.study), on: true };
+  assert.deepEqual([saved.version, Object.keys(saved.days)], [VERSION, ['20260927', '20261004']]);
+  await page.context().close();
+  page = null;
+  Object.assign(site, { study: JSON.stringify(saved), requests: [] });
+  await open({ at: NOW + 3 * 3600_000 });
+  await show('record');
+  await until(status, '^すべて計算しました。$');
+  assert.equal(reads(), 10 + 1);
+  assert.match(await table(1), /複勝\s+3\s/);
+
+  site.status.local = false;
+  await open();
+  await show('record');
+  await until(status, '^パソコンで計算した結果です。$');
+  assert.match(await table(1), /複勝\s+3\s/);
+  assert.equal(await page.locator('.study button:visible, .study select:visible').count(), 0, '始めるのはパソコンだけ');
   assert.deepEqual(errors, []);
 });
 

@@ -2,7 +2,7 @@
 name: keiba-ev
 on:
   push:
-    paths: ['keiba-ev/**', '.github/workflows/keiba-ev.yml']
+    paths: ['keiba-ev/**', '!keiba-ev/release.txt', '.github/workflows/keiba-ev.yml']
   workflow_dispatch:
 permissions:
   contents: read

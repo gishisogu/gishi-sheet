@@ -4,11 +4,12 @@ import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseDay, parseOdds } from '../../public/lib/jv.js';
-import { dayRecords, oddsRecords } from '../jvdata.mjs';
+import { readWeek } from '../../public/lib/past.js';
+import { dayRecords, oddsRecords, payoutRecord, trendRecords } from '../jvdata.mjs';
 import { makeMarket, videoField } from '../market.mjs';
 
 const built = process.env.FAKE_JV_BUILD; // build.cmd の出力先
@@ -52,13 +53,16 @@ async function start(bits, files, options_ = ['-NoUpdate']) {
   copyFileSync(join(APP, 'start.bat'), join(app, 'start.bat'));
   const jv = join(base, 'jv');
   for (const view of ['32', '64']) mkdirSync(join(jv, view), { recursive: true });
-  for (const [name, body] of Object.entries(files)) writeFileSync(join(jv, name), body);
+  for (const [name, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(jv, name)), { recursive: true });
+    writeFileSync(join(jv, name), body);
+  }
   cleanup.push(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }));
   return open(app, jv, ++port, options_);
 }
 async function open(app, jv, mine, options_) {
   const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${join(app, 'start.bat')}" -NoBrowser -Port ${mine} ${options_.join(' ')}"`], {
-    env: { ...process.env, FAKE_JV: jv }, windowsVerbatimArguments: true,
+    env: { ...process.env, FAKE_JV: jv, LOCALAPPDATA: join(jv, 'local') }, windowsVerbatimArguments: true,
   });
   let output = '';
   for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { output += new TextDecoder('shift_jis').decode(d); });
@@ -129,6 +133,47 @@ test('JVGets で落ちるパソコンでは JVRead に替える。どんな形�
   assert.ok((await bytesOf(app, `/api/day?date=${dates[2]}`)).equals(day), '2 バイトを 1 文字');
   assert.ok((await bytesOf(app, '/api/odds?race=202612260611')).equals(bytes), '2 バイトを 1 文字(オッズ)');
   app.stop();
+});
+
+test('過去の成績と時系列オッズ: 要る種別だけを読み、壊れたファイルは取り直し、2 度目からは取りに行かない', options, async () => {
+  const past = { ...RACE, date: '20261220' };
+  const folder = '32/RACE_20261221000000-20261224000000';
+  const final = (only) => oddsRecords(past, market.odds, { kind: '5', time: '00000000', only: [only] });
+  const day = dayRecords(past, { names: NAMES });
+  const parts = { HR: payoutRecord(past, { win: { 2: 3 }, place: { 2: 1.5 } }), O1: final('O1'), O2: final('O2'), O3: final('O3'), O4: final('O4'), O5: final('O5'), RA: day.subarray(0, 1272), SE: day.subarray(1272) };
+  const nameOf = (type) => `${type}SW2026122020261221140000.jvd`;
+  const files = Object.fromEntries(Object.entries({ ...parts, O6: final('O6'), WF: Buffer.from(`WF2${'0'.repeat(60)}\r\n`.repeat(3)) }).map(([type, bytes]) => [`${folder}/${nameOf(type)}`, bytes]));
+  const broken = `${folder}/${nameOf('O3')}`;
+  const app = await start([32], { ...files, [broken]: 'BROKEN', [`${broken}.good`]: parts.O3, '32/0B41_202612200611.bin': trendRecords(past, [['1530', market.odds], ['1542', market.odds]]) });
+
+  const week = await bytesOf(app, '/api/past?from=20261221&to=20261224');
+  assert.ok(week.equals(Buffer.concat(Object.values(parts))), '3連単などは入れず、ほかは 1 バイトも変わらない');
+  const [race] = readWeek(week);
+  assert.deepEqual([race.payouts.paid.win, race.horses[16].name], [{ 2: 3 }, 'チテストホース']);
+  assert.match(logOf(app), /JVOpen RACE 20261221000000-20261224000000 1\s/);
+  assert.deepEqual([...new Set(logOf(app).match(/delete .*/g))], [`delete ${nameOf('O3')}`], 'JV-Link が残すファイルは、壊れたもの以外は消さない');
+  assert.equal((await bytesOf(app, '/api/trend?race=202612200611')).length, 2 * 962);
+  const none = await app.get('/api/past?from=20261214&to=20261217');
+  assert.deepEqual([none.status, errorOf(none).code], [404, '-1']);
+
+  // iPhone(このパソコン以外)からは、取り始めることも、結果を書き換えることもできない。見るだけ
+  const post = (from, body, headers = {}) => fetch(`${from}/api/study`, { method: 'POST', body, headers }).then((r) => r.status);
+  const here = `http://127.0.0.1:${app.port}`;
+  const [lan] = JSON.parse((await app.get('/api/status')).body).lan;
+  assert.equal((await app.get('/api/study')).body.toString(), '{}');
+  assert.deepEqual([await post(here, '{"note":"結果"}'), await post(here, '{}', { origin: 'http://evil.example' }), await post(lan, '{}')], [200, 403, 403]);
+  assert.deepEqual(await (await fetch(`${lan}/api/study`)).json(), { note: '結果' });
+  for (const path of ['past?from=20261221&to=20261224', 'trend?race=202612200611']) assert.equal((await fetch(`${lan}/api/${path}`)).status, 403);
+
+  app.stop(); // 閉じて開き直しても、取った分と結果は残っている
+  const opens = logOf(app).match(/JVOpen/g).length;
+  const again = await app.again();
+  assert.ok((await bytesOf(again, '/api/past?from=20261221&to=20261224')).equals(week));
+  rmSync(join(app.jv, '32/0B41_202612200611.bin'));
+  assert.equal((await bytesOf(again, '/api/trend?race=202612200611')).length, 2 * 962);
+  assert.equal(logOf(again).match(/JVOpen/g).length, opens);
+  assert.deepEqual(JSON.parse((await again.get('/api/study')).body), { note: '結果' });
+  again.stop();
 });
 
 test('JV-Link が使えない理由を日本語で伝える', options, async () => {

@@ -3,6 +3,9 @@
 //   crash.txt に JVGets か JVRead とあれば、その関数は落ちる。
 //   form.txt があれば、JVRead は文字に直さずに返す。1 なら 1 バイトを 1 文字に、2 なら 2 バイトを 1 文字に詰める。
 //   一度返したデータは cache に残し、JVFiledelete で消されるまで同じものを返す(古いオッズの使い回しを再現)。
+// JVOpen は「種別_期間」フォルダの *.jvd を名前の順に返す。
+//   ダウンロードが終わる前(JVStatus がファイル数になる前)に読むと -503 になる。
+//   中身が BROKEN のファイルを読むと -402 になる。JVFiledelete で消されたら、「名前.good」が正しいファイルになる(取り直しを再現)。
 #include <windows.h>
 #include <fstream>
 #include <sstream>
@@ -37,12 +40,30 @@ class Link : public IJVLink
     ITypeInfo* info;
     bool ready;
     bool open;
-    std::vector<std::string> records;
-    size_t at;
-    std::wstring file;
+    struct File { std::wstring name; std::vector<std::string> records; bool broken; };
+    std::vector<File> files;
+    size_t fileAt, at;
+    long waiting, got; // ダウンロードするファイルの数と、終わった数
+    std::wstring stored; // JVOpen で開いたフォルダ
+
+    void add(const std::wstring& name, const std::string& all)
+    {
+        File f;
+        f.name = name;
+        f.broken = all == "BROKEN";
+        for (size_t from = 0, to; (to = all.find("\r\n", from)) != std::string::npos; from = to + 2) f.records.push_back(all.substr(from, to + 2 - from));
+        files.push_back(f);
+    }
+    void start(long downloads)
+    {
+        fileAt = at = 0;
+        waiting = downloads;
+        got = 0;
+        open = true;
+    }
 
 public:
-    Link(ITypeInfo* t) : refs(1), info(t), ready(false), open(false), at(0) {}
+    Link(ITypeInfo* t) : refs(1), info(t), ready(false), open(false), fileAt(0), at(0), waiting(0), got(0) {}
     virtual ~Link() { info->Release(); }
 
     STDMETHODIMP QueryInterface(REFIID id, void** out)
@@ -76,30 +97,62 @@ public:
         if (open) { *result = -202; return S_OK; }
         std::string code = readAll(folder() + L"code.txt");
         if (!code.empty()) { *result = atol(code.c_str()); return S_OK; }
-        file = std::wstring(spec) + std::wstring(key) + L".rtd";
+        std::wstring file = std::wstring(spec) + std::wstring(key) + L".rtd";
         CreateDirectoryW((folder() + L"cache").c_str(), NULL);
         std::wstring cached = folder() + L"cache\\" + file;
         CopyFileW((folder() + spec + L"_" + key + L".bin").c_str(), cached.c_str(), TRUE);
         std::string all = readAll(cached);
         if (all.empty()) { *result = -1; return S_OK; }
-        records.clear();
-        at = 0;
-        for (size_t from = 0, to; (to = all.find("\r\n", from)) != std::string::npos; from = to + 2) records.push_back(all.substr(from, to + 2 - from));
-        open = true;
+        files.clear();
+        add(file, all);
+        start(0);
         return S_OK;
     }
+    STDMETHODIMP JVOpen(BSTR spec, BSTR period, long option, long* reads, long* downloads, BSTR* last, long* result)
+    {
+        *result = 0;
+        *reads = *downloads = 0;
+        *last = SysAllocString(L"");
+        if (!ready) { *result = -201; return S_OK; }
+        if (open) { *result = -202; return S_OK; }
+        std::string code = readAll(folder() + L"code.txt");
+        if (!code.empty()) { *result = atol(code.c_str()); return S_OK; }
+        std::wostringstream s;
+        s << L"JVOpen " << spec << L" " << period << L" " << option;
+        log(s.str());
+        stored = folder() + spec + L"_" + period + L"\\";
+        files.clear();
+        WIN32_FIND_DATAW found;
+        HANDLE h = FindFirstFileW((stored + L"*.jvd").c_str(), &found); // NTFS では名前の順に見つかる
+        if (h == INVALID_HANDLE_VALUE) { *result = -1; return S_OK; }
+        do add(found.cFileName, readAll(stored + found.cFileName)); while (FindNextFileW(h, &found));
+        FindClose(h);
+        *reads = *downloads = (long)files.size();
+        start(*downloads);
+        return S_OK;
+    }
+    STDMETHODIMP JVStatus(long* result)
+    {
+        *result = !open || !waiting ? -203 : got < waiting ? got++ : got;
+        return S_OK;
+    }
+    STDMETHODIMP JVSkip() { fileAt++; at = 0; return S_OK; }
     // 次の 1 件があれば NULL 以外。無ければ、戻り値を *result に入れる
     const std::string* next(BSTR* filename, long* result)
     {
-        *filename = SysAllocString(file.c_str());
+        *filename = SysAllocString(open && fileAt < files.size() ? files[fileAt].name.c_str() : L"");
         if (!open) { *result = -203; return NULL; }
-        if (at >= records.size()) { *result = at++ == records.size() ? -1 : 0; return NULL; }
-        *result = (long)records[at].size();
-        return &records[at++];
+        if (got < waiting) { *result = -503; return NULL; }
+        if (fileAt >= files.size()) { *result = 0; return NULL; }
+        const File& f = files[fileAt];
+        if (f.broken) { *result = -402; return NULL; }
+        if (at >= f.records.size()) { fileAt++; at = 0; *result = -1; return NULL; }
+        *result = (long)f.records[at].size();
+        return &f.records[at++];
     }
     STDMETHODIMP JVGets(VARIANT* buff, long size, BSTR* filename, long* result)
     {
-        if (at == 0) { std::wostringstream s; s << L"JVGets " << std::hex << V_VT(buff) << std::dec << L" " << size; log(s.str()); }
+        if (!fileAt && !at) { std::wostringstream s; s << L"JVGets " << std::hex << V_VT(buff) << std::dec << L" " << size; log(s.str()); }
         if (readAll(folder() + L"crash.txt") == "JVGets" || size <= 0) return RPC_E_SERVERFAULT;
         const std::string* r = next(filename, result);
         if (!r) return S_OK;
@@ -112,7 +165,7 @@ public:
     }
     STDMETHODIMP JVRead(BSTR* buff, long* size, BSTR* filename, long* result)
     {
-        if (at == 0) { std::wostringstream s; s << L"JVRead " << (*buff ? (int)SysStringLen(*buff) : -1) << L" " << *size; log(s.str()); }
+        if (!fileAt && !at) { std::wostringstream s; s << L"JVRead " << (*buff ? (int)SysStringLen(*buff) : -1) << L" " << *size; log(s.str()); }
         if (readAll(folder() + L"crash.txt") == "JVRead") return RPC_E_SERVERFAULT;
         const std::string* r = next(filename, result);
         if (!r) return S_OK;
@@ -133,7 +186,8 @@ public:
     STDMETHODIMP JVFiledelete(BSTR name, long* result)
     {
         log(std::wstring(L"delete ") + name);
-        *result = DeleteFileW((folder() + L"cache\\" + name).c_str()) ? 0 : -1;
+        *result = DeleteFileW((folder() + L"cache\\" + name).c_str()) || DeleteFileW((stored + name).c_str()) ? 0 : -1;
+        MoveFileW((stored + name + L".good").c_str(), (stored + name).c_str());
         return S_OK;
     }
 };

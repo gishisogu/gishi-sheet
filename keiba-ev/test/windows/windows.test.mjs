@@ -179,19 +179,18 @@ test('過去の成績と時系列オッズ: 要る種別だけを読み、壊れ
 
 test('外から: Tailscale のアドレスでも名前でも開け、小さく送る。操作はパソコンからだけで、Windows の許可も付けられる', options, async () => {
   const ps = (script) => execFileSync('powershell.exe', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; ${script}`], { stdio: 'pipe' }).toString().trim();
-  const card = ps("(Get-NetAdapter | Where-Object Name -like 'vEthernet*' | Select-Object -First 1).Name"); // Docker が作る仮想の接続を Tailscale に見立てる
-  assert.ok(card, ps('Get-NetAdapter -IncludeHidden | Format-Table Name, InterfaceDescription, Status | Out-String -Width 200'));
+  const card = ps('(Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Select-Object -First 1).InterfaceAlias'); // いつもの接続の名前を変え、アドレスを足して、Tailscale に見立てる
   const shell = `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
   const rule = 'keiba-ev (Tailscale)';
-  cleanup.push(() => ps(`Remove-NetFirewallRule -DisplayName 'keiba test', '${rule}' -ErrorAction SilentlyContinue; Remove-NetIPAddress -IPAddress 100.101.102.103 -Confirm:$false; Rename-NetAdapter -Name Tailscale -NewName '${card}'`));
-  ps(`Rename-NetAdapter -Name '${card}' -NewName Tailscale; [void](New-NetIPAddress -InterfaceAlias Tailscale -IPAddress 100.101.102.103 -PrefixLength 32 -SkipAsSource $true)`);
+  const restore = () => ps(`Remove-NetFirewallRule -DisplayName 'keiba test', '${rule}' -ErrorAction SilentlyContinue; netsh.exe interface ipv4 delete address name=Tailscale addr=100.101.102.103; Rename-NetAdapter -Name Tailscale -NewName '${card}'`);
+  cleanup.push(restore);
+  ps(`Rename-NetAdapter -Name '${card}' -NewName Tailscale; netsh.exe interface ipv4 set interface interface=Tailscale dhcpstaticipcoexistence=enabled; netsh.exe interface ipv4 add address name=Tailscale address=100.101.102.103 mask=255.255.255.255 skipassource=true`);
   ps(`[void](New-NetFirewallRule -DisplayName 'keiba test' -Direction Inbound -Action Block -Program '${shell}')`); // はじめの確認で「キャンセル」を選んだパソコン
 
   const app = await start([], {});
   const away = `http://100.101.102.103:${app.port}`;
   const status = JSON.parse((await app.get('/api/status')).body);
-  assert.deepEqual([status.local, status.away, status.lan.length], [true, [away], 1]);
-  assert.doesNotMatch(status.lan[0], /100\.101/);
+  assert.deepEqual([status.local, status.away, status.lan], [true, [away], []]);
   assert.match(app.output(), new RegExp(`家でも外でも\\)\\s+${away}\\s`));
 
   assert.equal((await (await fetch(`${away}/api/status`)).json()).local, false);
@@ -221,6 +220,8 @@ test('外から: Tailscale のアドレスでも名前でも開け、小さく�
   assert.match(rules[0], /^keiba test\|False\|Block\|/);
   assert.match(rules[1], new RegExp(`^keiba-ev \\(Tailscale\\)\\|True\\|Allow\\|${app.port}\\|100\\.64\\.0\\.0/(10|255\\.192\\.0\\.0)\\|Tailscale\\|.*powershell\\.exe$`, 'i'));
   app.stop();
+  restore();
+  cleanup.splice(cleanup.indexOf(restore), 1); // あとのテストは、いつもの接続で
 });
 
 test('JV-Link が使えない理由を日本語で伝える', options, async () => {

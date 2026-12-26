@@ -4,7 +4,7 @@
 import { raceId } from './race.js';
 import { TYPE_KEYS, frameOf } from './engine.js';
 
-export const LENGTH = { RA: 1272, SE: 555, O1: 962, O2: 2042, O3: 2654, O4: 4031, O5: 12293, O6: 83285 };
+export const LENGTH = { RA: 1272, SE: 555, HR: 719, O1: 962, O2: 2042, O3: 2654, O4: 4031, O5: 12293, O6: 83285 };
 
 // 券種ごとの場所: [レコード, 発売フラグの位置, 表の位置, 件数, 組番の桁数, オッズの桁数, 1 件の長さ]
 export const PLACES = {
@@ -18,6 +18,12 @@ export const PLACES = {
   trifecta: ['O6', 40, 41, 4896, 6, 7, 17],
 };
 const RANGE = new Set(['place', 'wide']);
+// 払戻(HR)の場所: [表の位置, 件数, 組番の桁数, 1 件の長さ]。払戻金は組番のあとの 9 桁(100 円あたりの円)
+export const PAID = {
+  win: [103, 3, 2, 13], place: [142, 5, 2, 13], bracket: [207, 3, 2, 13], quinella: [246, 3, 4, 16], wide: [294, 7, 4, 16],
+  exacta: [454, 6, 4, 16], trio: [550, 3, 6, 18], trifecta: [604, 6, 6, 19],
+};
+const FLAGS = ['win', 'place', 'bracket', 'quinella', 'wide', null, 'exacta', 'trio', 'trifecta']; // 不成立・特払の印の並び
 const KIND = {
   1: { label: 'オッズ' }, 2: { label: '前日の最終オッズ' }, 3: { label: '最終オッズ', final: true },
   4: { label: '確定オッズ', final: true }, 5: { label: '確定オッズ', final: true },
@@ -60,13 +66,33 @@ function course(code, distance) {
   return distance > 0 ? `${kind}${distance}m` : null;
 }
 
-/** 1 日分の出馬表。同じレースのデータが何度も届いたときは、後のもの(新しいもの)を使う。 */
+/** 払戻。paid は組番 → 倍率、flat は当たりが無かった券種で全員に戻る倍率(特払)、refund は返還になった馬番と枠番。 */
+function payouts(r) {
+  const out = { paid: {}, flat: {}, refund: { horses: [], frames: [], pairs: [] } };
+  for (const [type, [at, count, digits, size]] of Object.entries(PAID)) {
+    out.paid[type] = {};
+    const flag = FLAGS.indexOf(type);
+    const amount = (i) => +r.text(at + i * size + digits, 9) / 100;
+    if (r.text(32 + flag, 1) === '1') out.flat[type] = 1; // 不成立は全額戻る
+    else if (r.text(41 + flag, 1) === '1') out.flat[type] = amount(0);
+    for (let i = 0; i < count; i++) {
+      const key = r.text(at + i * size, digits);
+      const id = !key.trim() ? null : type === 'win' || type === 'place' ? (+key || null) : comboKey(key, digits);
+      if (id != null && amount(i) > 0) out.paid[type][id] = amount(i);
+    }
+  }
+  const marked = (at, count) => [...r.text(at, count)].flatMap((x, i) => (x === '1' ? [i + 1] : []));
+  Object.assign(out.refund, { horses: marked(59, 28), frames: marked(87, 8), pairs: marked(95, 8) });
+  return out;
+}
+
+/** 1 日分の出馬表と、確定したレースの払戻。同じレースのデータが何度も届いたときは、後のもの(新しいもの)を使う。 */
 export function parseDay(bytes) {
   const races = new Map();
   for (const r of records(bytes)) {
-    if (!r.whole || (r.type !== 'RA' && r.type !== 'SE') || !(r.race.track >= 1 && r.race.track <= 10)) continue;
+    if (!r.whole || !['RA', 'SE', 'HR'].includes(r.type) || !(r.race.track >= 1 && r.race.track <= 10)) continue;
     const id = raceId(r.race);
-    if (!races.has(id)) races.set(id, { race: r.race, info: null, cancelled: false, byNumber: new Map() });
+    if (!races.has(id)) races.set(id, { race: r.race, info: null, cancelled: false, payouts: null, byNumber: new Map() });
     const entry = races.get(id);
     if (r.type === 'RA') {
       entry.cancelled = r.kind === '9' || r.kind === '0';
@@ -76,6 +102,8 @@ export function parseDay(bytes) {
         start: clock(r.text(874, 4)),
         course: course(+r.text(706, 2), +r.text(698, 4)),
       };
+    } else if (r.type === 'HR') {
+      entry.payouts = r.kind === '1' || r.kind === '2' ? payouts(r) : null;
     } else {
       const num = +r.text(29, 2);
       if (!(num >= 1 && num <= 18)) continue; // 枠順が決まる前

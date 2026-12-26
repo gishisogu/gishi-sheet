@@ -8,12 +8,14 @@ import {
 import { STERN4, evaluate } from './lib/engine.js';
 import { decodeHtml } from './lib/html.js';
 import { parseDay, parseOdds } from './lib/jv.js';
-import { phaseOf, planRace } from './lib/plan.js';
+import { entryOf, judge, planOf, trim } from './lib/ledger.js';
+import { phaseOf, planRace, stakeFor } from './lib/plan.js';
 import { FIELDS, check, findPosts, readPrediction } from './lib/prediction.js';
 import { TRACKS, parseRaceId, raceId, raceLabel, sameRace } from './lib/race.js';
-import { alertsView, betsView, headerView, oddsView, pickerView, predictionView, settingsView } from './views.js';
+import { alertsView, betsView, headerView, oddsView, pickerView, predictionView, recordView, settingsView } from './views.js';
 
 const STORE = 'keiba-ev';
+const RECORDS = 'keiba-ev-records'; // 成績の記録
 const SITE = 'https://aikeiba-blog.com/'; // 予想を探すサイト
 const RETRY_SECONDS = 20;
 const DEFAULTS = {
@@ -21,14 +23,14 @@ const DEFAULTS = {
 };
 const DISCOUNTS = { auto: undefined, stern: STERN4, none: { lambda: 1, tau: 1 } };
 
-function readStore() {
+function readStore(name) {
   try {
-    return JSON.parse(localStorage.getItem(STORE)) ?? {};
+    return JSON.parse(localStorage.getItem(name)) ?? {};
   } catch {
     return {};
   }
 }
-const stored = readStore();
+const stored = readStore(STORE);
 
 const state = {
   settings: { ...DEFAULTS, ...stored.settings },
@@ -40,7 +42,8 @@ const state = {
   predictions: stored.predictions ?? {}, // レースごとの予想
   waiting: null, // どのレースのものか決まっていない予想
   predictionVersion: 0,
-  cards: {}, // レースごとの出馬表
+  cards: {}, // レースごとの出馬表(確定したレースは払戻も)
+  records: readStore(RECORDS), // レースごとの、発走前に決めた買い目と結果
   race: null,
   scope: 'race', // 買い目を 1 レース分見るか(race)、全レース分見るか(all)
   type: 'all',
@@ -61,10 +64,11 @@ const state = {
   get prediction() {
     return (this.race ? this.predictions[raceId(this.race)] : this.waiting) ?? null;
   },
-  /** 予想のある、きょう以降のレース(発走順)。 */
+  /** 予想か出馬表のある、きょう以降のレース(発走順)。 */
   get races() {
     const today = todayJst();
-    return inOrder(Object.keys(this.predictions).map(parseRaceId).filter((r) => r && r.date >= today), this.cards);
+    const ids = new Set([...Object.keys(this.predictions), ...Object.keys(this.cards)]);
+    return inOrder([...ids].map(parseRaceId).filter((r) => r && r.date >= today), this.cards);
   },
 };
 
@@ -74,6 +78,12 @@ function save() {
   try {
     localStorage.setItem(STORE, JSON.stringify({ race: race && raceId(race), url, settings, predictions: state.predictions }));
   } catch { /* プライベートブラウズなど。保存できなくても使える */ }
+}
+function saveRecords() {
+  state.records = trim(state.records);
+  try {
+    localStorage.setItem(RECORDS, JSON.stringify(state.records));
+  } catch { /* 同上 */ }
 }
 
 /* ---------- 本体との通信 ---------- */
@@ -122,12 +132,32 @@ async function loadDay(date) {
   try {
     const { bytes } = await api(`/api/day?date=${date}`);
     for (const card of parseDay(bytes)) state.cards[raceId(card.race)] = card;
+    checkResults();
   } catch (error) {
     if (error.code === '-1') return; // 開催が無い日
     now.error = error;
     throw error;
   }
 }
+
+/** 払戻の出たレースを答え合わせする。中止になったレースは記録から外す。 */
+function checkResults() {
+  let changed = false;
+  for (const [id, entry] of Object.entries(state.records)) {
+    const card = state.cards[id];
+    if (entry.result || !(card?.payouts || card?.cancelled)) continue;
+    if (card.cancelled) delete state.records[id];
+    else entry.result = judge(entry, card.payouts);
+    changed = true;
+  }
+  if (!changed) return;
+  saveRecords();
+  render();
+}
+
+/** 結果待ちのレースがある日。払戻が届くのは確定してから 1 週間ほど。 */
+const waitingDays = (now = Date.now()) => [...new Set(Object.entries(state.records)
+  .filter(([, x]) => !x.result && now - x.at > 12 * 60_000 && now - x.at < 7 * 86400_000).map(([id]) => id.slice(0, 8)))];
 
 async function loadOdds(race) {
   await loadDay(race.date).catch(() => {}); // 出馬表が読めなくてもオッズは出せる
@@ -162,22 +192,30 @@ function calculate(prediction, snapshot) {
 
 const due = new Map(); // 裏で次に調べてよい時刻
 
-/** 作戦の買い目。買う時間に入ったら、出した買い目をなるべく変えない。発走したら、最後に出したものを残す。 */
-function decide(race, snapshot, { matched, result }) {
-  const old = state.boards.get(raceId(race))?.plan ?? null;
-  const phase = phaseOf(startOf(race, state.cards));
-  if (phase === 'over' || oddsState(snapshot) === 'final') return old;
-  if (!result || state.cards[raceId(race)]?.cancelled) return null;
+/** 設定判別と買い目。発走 6 分前を過ぎて最初に届いたオッズ(at に取得)で買い目を決めて記録し、あとは見積もりだけを直す。発走したら、最後のものを残す。 */
+function decide(race, snapshot, at, { result }) {
+  const id = raceId(race);
+  const entry = state.records[id];
+  const start = startOf(race, state.cards);
+  const phase = phaseOf(start);
+  if (phase === 'over' || oddsState(snapshot) === 'final') return state.boards.get(id)?.plan ?? (entry ? planOf(entry) : null);
+  if (state.cards[id]?.cancelled) return null;
   const { payout } = state.settings;
-  const hold = phase !== 'before' && old?.payout === payout;
-  return planRace(matched.horses, snapshot.odds, { discount: result.discount, payout, kept: hold ? old.picks : [] });
+  const kept = entry && (entry.payout === payout ? entry.picks : entry.picks.map((x) => ({ ...x, stake: stakeFor(payout, x.odds) })));
+  const plan = planRace(snapshot.horses, snapshot.odds, { discount: result?.discount ?? DISCOUNTS[state.settings.discount], payout, kept }) ?? (entry ? planOf(entry) : null);
+  const ready = entry ? entry.payout !== payout : phase !== 'before' && phaseOf(start, at) !== 'before' && oddsState(snapshot) === 'live';
+  if (plan?.grade && ready) {
+    state.records[id] = entryOf(plan, entry?.at ?? Date.now());
+    saveRecords();
+  }
+  return plan;
 }
 
 /** レースごとの計算結果を覚える。画面で選べるいちばん低い期待値にも届かない馬券は、一覧に出ないので捨てる。 */
 function remember(race, snapshot, at, calculated) {
   const { matched, result } = calculated;
   state.boards.set(raceId(race), {
-    race, snapshot, at, matched, plan: decide(race, snapshot, calculated),
+    race, snapshot, at, matched, plan: decide(race, snapshot, at, calculated),
     total: result?.total ?? 0, bets: result?.bets.filter((b) => b.ev >= EV_STEPS[0]) ?? [],
   });
   due.set(raceId(race), at + scanDelay(race, state.cards));
@@ -260,9 +298,12 @@ async function scan() {
   scanning = false;
   scanAt = Math.max(scanAt, Date.now() + (others.every((r) => state.boards.has(raceId(r))) ? 5000 : 1500));
   render();
+  if (isHidden()) scan(); // 裏に回ったタブでは時計が 1 分に 1 回しか進まないので、続けて調べる
 }
 
 let phases = '';
+let resultsAt = 0;
+const isHidden = () => document.visibilityState !== 'visible';
 
 function tick() {
   const now = Date.now();
@@ -272,9 +313,16 @@ function tick() {
     phases = current;
     render();
   }
-  if (document.visibilityState !== 'visible' || state.loading) return;
-  if (state.nextAt && now >= state.nextAt) refresh();
-  else if (!scanning && now >= scanAt && state.snapshot && !state.error) scan();
+  const hidden = isHidden();
+  if (hidden && !state.server.local) return; // iPhone では休む。パソコンでは、ほかの画面を見ている間も買い目の記録を続ける
+  if (now >= resultsAt) {
+    resultsAt = now + 60_000;
+    for (const date of waitingDays(now)) loadDay(date).catch(() => {});
+  }
+  if (state.loading) return;
+  const late = state.nextAt && now >= state.nextAt;
+  if (late) refresh();
+  if ((!late || hidden) && !scanning && now >= scanAt && state.snapshot && !state.error) scan();
 }
 
 /** 次に発走するレースを選ぶ。 */
@@ -477,6 +525,7 @@ const views = [
   betsView(root('bets'), actions, state),
   oddsView(root('odds'), actions),
   predictionView(root('prediction'), actions, state),
+  recordView(root('record')),
   settingsView(root('settings'), actions, state),
 ];
 
@@ -519,6 +568,9 @@ async function begin() {
   }
   // きょうの予想がそろっていなければ探す(その日はじめて開いたとき、あとから記事が増えたとき)
   const missing = Object.values(state.cards).some(({ race }) => race.date === today && !isOver(race, state.cards) && !state.predictions[raceId(race)]);
-  if (missing || !races.some((r) => r.date === today)) findPredictions({ onlyNew: true }).catch(() => {}); // 見つからなければ、利用者が URL か貼り付けで読み込む
+  if (missing || !races.some((r) => r.date === today)) await findPredictions({ onlyNew: true }).catch(() => {}); // 見つからなければ、利用者が URL か貼り付けで読み込む
+  if (state.race || state.waiting) return;
+  await loadDay(today).catch(() => {}); // 予想が無くても、設定判別はオッズだけでできる
+  if (!state.race && state.races.length) pickNext();
 }
 begin();

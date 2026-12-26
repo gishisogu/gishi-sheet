@@ -1,6 +1,6 @@
 // テスト用に、JV-Data と同じ並びのレコードを作る。中身は仮想市場のオッズで、JRA-VAN のデータは含まない。
 import { frameOf } from '../public/lib/engine.js';
-import { LENGTH, PLACES } from '../public/lib/jv.js';
+import { LENGTH, PAID, PLACES } from '../public/lib/jv.js';
 
 // Shift_JIS の符号化表を、復号器を逆引きして作る
 const encodeTable = new Map();
@@ -78,4 +78,26 @@ export function oddsRecords(race, odds, { time = `${race.date.slice(4)}0318`, ki
     });
   }
   return Buffer.concat([...list].filter(([type]) => !only || only.includes(type)).map(([, { record }]) => record));
+}
+
+/** 払戻(HR)。paid は { win: { 3: 7.7 }, bracket: { '3-5': 12.3 }, … }(倍率)、void_ は不成立、consolation は特払になった券種。 */
+export function payoutRecord(race, paid, { kind = '2', void_ = [], consolation = {}, horses = [], frames = [], pairs = [] } = {}) {
+  const { record, put } = blank('HR', race, kind);
+  const flags = ['win', 'place', 'bracket', 'quinella', 'wide', null, 'exacta', 'trio', 'trifecta'];
+  flags.forEach((type, i) => {
+    put(32 + i, void_.includes(type) ? 1 : 0);
+    put(41 + i, type in consolation ? 1 : 0);
+    put(50 + i, 0);
+  });
+  for (const [at, count, marked] of [[59, 28, horses], [87, 8, frames], [95, 8, pairs]]) for (let i = 0; i < count; i++) put(at + i, marked.includes(i + 1) ? 1 : 0);
+  for (const [type, [at, count, digits, size]] of Object.entries(PAID)) {
+    const rows = type in consolation ? [[null, consolation[type]]] : Object.entries(paid[type] ?? {});
+    if (rows.length > count) throw new Error(`${type}: ${rows.length}件`);
+    rows.forEach(([key, value], i) => {
+      const nums = key == null ? [] : key.split('-').map(Number);
+      if (nums.length) put(at + i * size, nums.map((x) => pad(x, digits / nums.length)).join(''), digits);
+      put(at + i * size + digits, pad(Math.round(value * 100), 9), 9);
+    });
+  }
+  return record;
 }

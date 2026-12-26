@@ -110,13 +110,13 @@ a { color: inherit; }
 /* ---- 画面 ---- */
 .view { display: none; padding: 12px 0 32px; }
 body[data-view="bets"] #bets, body[data-view="odds"] #odds,
-body[data-view="prediction"] #prediction, body[data-view="settings"] #settings { display: block; }
+body[data-view="prediction"] #prediction, body[data-view="record"] #record, body[data-view="settings"] #settings { display: block; }
 .tabs {
   position: fixed;
   inset: auto 0 0;
   z-index: 10;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   background: var(--card);
   border-top: 1px solid var(--line);
   padding-bottom: env(safe-area-inset-bottom);
@@ -148,29 +148,39 @@ select, input, textarea {
 .summary { padding: 0 var(--pad) 8px; font-size: 13px; color: var(--dim); }
 .summary b { color: var(--ink); }
 
-/* ---- 作戦の買い目 ---- */
+/* ---- 設定判別 ---- */
 .plan { margin-bottom: 20px; padding: 12px var(--pad) 14px; background: var(--card); border-block: 1px solid var(--line); }
-.plan :is(h2, h3) { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
-.plan h3 { margin: 16px 0 0; font-size: 15px; }
+.plan h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 4px; }
 .plan p { font-size: 13px; color: var(--dim); }
-.plan label { display: block; margin: 14px 0 8px; font-size: 13px; color: var(--dim); }
+.plan label { display: block; margin: 14px 0 0; font-size: 13px; color: var(--dim); }
 .plan select { width: auto; min-width: 150px; margin-left: 8px; }
+.grade { flex: none; min-width: 52px; padding: 2px 8px; border-radius: 4px; font-size: 14px; line-height: 1.5; text-align: center; background: var(--tint); color: var(--dim); }
+.grade:is(.g4, .g5) { background: var(--go-bg); color: var(--go); }
+.grade.g6 { background: var(--go); color: var(--card); }
+.plan h2 .grade { font-size: 19px; }
+.plan .rate { font-size: 13px; font-weight: 400; color: var(--dim); }
+.plan .rate b { font-size: 19px; color: var(--ink); }
 .phase { flex: none; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 700; line-height: 1.4; background: var(--tint); color: var(--dim); }
-.phase.now { background: var(--go); color: var(--card); }
+.phase.now { background: var(--ink); color: var(--card); }
 .phase.last { background: var(--warn-bg); color: var(--warn); }
-.link { min-height: 32px; padding: 0; border: 0; background: none; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .picks { margin: 8px 0 0; padding: 0; list-style: none; }
 .picks li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 9px 0; border-top: 1px solid var(--line); }
 .picks .what { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .picks .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--dim); }
 .picks .stake { font-size: 19px; line-height: 1.2; text-align: right; }
 .picks small { font-size: 12px; color: var(--dim); }
-.picks .value { text-align: right; color: var(--go); }
-.plan .sum { text-align: right; }
-.picks + .sum { padding-top: 9px; border-top: 1px solid var(--line); }
-.plan p.skip { margin-top: 14px; }
+.picks .value { text-align: right; }
+.picks.paper .stake { font-weight: 400; color: var(--dim); }
+.picks li.won { margin: 0 calc(-1 * var(--pad)); padding-inline: var(--pad); background: var(--go-bg); }
+.plan .sum { padding-top: 9px; border-top: 1px solid var(--line); }
 .sum b { margin-left: 2px; font-size: 16px; color: var(--ink); }
-.title { margin: 0 0 6px; padding: 0 var(--pad); }
+.ranking { margin: 8px 0 0; padding: 0; list-style: none; }
+.rank { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 88px; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; }
+.rank small { margin-left: 6px; font-size: 13px; color: var(--dim); }
+.rank .phase { justify-self: end; }
+.title { padding: 0 var(--pad); }
+.title h2 { margin: 0; }
+.title p { margin-bottom: 10px; font-size: 13px; color: var(--dim); }
 
 /* ---- 買い目の一覧 ---- */
 .bets { width: 100%; table-layout: fixed; border-collapse: collapse; background: var(--card); border-block: 1px solid var(--line); }
@@ -289,6 +299,23 @@ textarea { min-height: 96px; line-height: 1.4; }
 .guide ul { margin: 0; padding-left: 1.2em; }
 .guide li { margin-bottom: 6px; }
 
+/* ---- 成績 ---- */
+.record { width: 100%; border-collapse: collapse; }
+.record :is(th, td) { padding: 8px 4px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+.record :is(th, td):last-child { padding-right: var(--pad); }
+.record th:first-child { padding-left: var(--pad); text-align: left; }
+.record thead th { font-size: 12px; font-weight: 400; color: var(--dim); }
+.record tbody th { font-weight: 400; }
+.record tbody :is(tr:first-child, tr:last-child) :is(th, td) { font-weight: 700; }
+.record td.ev { font-size: 15px; }
+.scroll + .block { margin-top: 20px; }
+.block h3 { margin: 0 0 4px; font-size: 15px; }
+.results { margin: 0; padding: 0; list-style: none; }
+.results li { display: grid; grid-template-columns: minmax(0, 1fr) auto 76px 86px; align-items: center; gap: 10px; min-height: 38px; border-top: 1px solid var(--line); font-size: 14px; }
+.results li :nth-child(n + 3) { text-align: right; }
+.results b:last-child { font-weight: 400; color: var(--dim); }
+.results .won b:last-child { font-weight: 700; color: var(--go); }
+
 /* ---- レース選択 ---- */
 dialog { width: min(480px, calc(100vw - 24px)); max-height: 85vh; padding: 0 16px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
@@ -329,13 +356,13 @@ dialog::backdrop { background: rgb(0 0 0 / 0.5); }
   .board-race { max-width: 340px; }
   .board-odds { margin: 0; }
   .strip { flex: 0 0 calc(100% + 2 * var(--pad)); min-width: 0; }
-  .tabs { inset: 0 0 auto auto; grid-template-columns: repeat(3, 100px); background: none; border: 0; z-index: 11; padding: 0; }
+  .tabs { inset: 0 0 auto auto; grid-template-columns: repeat(4, 100px); background: none; border: 0; z-index: 11; padding: 0; }
   .tabs button { color: var(--board-dim); min-height: 52px; border-top: 0; border-bottom: 3px solid transparent; }
   .tabs button[data-view="bets"] { display: none; }
   .tabs button[aria-current="page"] { color: var(--board-ink); border-bottom-color: var(--led); }
   main { display: grid; grid-template-columns: minmax(520px, 5fr) minmax(480px, 6fr); align-items: start; }
   #bets { display: block; border-right: 1px solid var(--line); }
-  #odds, #prediction, #settings { grid-column: 2; grid-row: 1; }
+  #odds, #prediction, #record, #settings { grid-column: 2; grid-row: 1; }
   .names { display: inline; }
   .runners .who span:last-child { max-width: none; font-size: 14px; }
   .to-bets { display: none; }

@@ -1,26 +1,25 @@
-// 作戦: 期待値の計算から、実際に買う馬券と金額を決める。
+// 設定判別と買い目。そのレースを「的中率 30% くらいになる買い方」で買ったら平均で何 % 戻るかを見積もり、設定 1〜6 を付ける。
 //
-// 開発者が公開している競馬 AI の買い方を、この画面で使える形にまとめたもの(出典は README)。
-//   ゆま  … 勝率の高さではなく、勝率とオッズの釣り合いで選ぶ。1 位の勝率が 15% 以下のレースは見送る。
-//   松風  … ワイドと複勝を中心に、どれが当たっても同じくらい戻る金額で買う。
-//   Mamba … 締切までの値下がり(約 8%)に負けない期待値のものだけを買う。複勝・ワイドは下限のオッズで見る。
-// 的中率は、予想とオッズの見立ての中間とみなす。予想だけを信じると、予想が間違っている馬券ほど期待値が高く見えるため。
+// 買うのは枠連だけにしている。過去のレースの最終オッズと払戻で確かめると(README の「確かめたこと」)、
+//   ・ほかの券種は、オッズが「付きすぎ」に見えても、回収率は控除率どおりの 75〜85% だった
+//   ・枠連だけは票が少なくて値付けが甘く、付きすぎている分のおよそ半分が、本当の得として残っていた
+// そこで、1・2着の組み合わせの確率を票の多い馬連のオッズから求め、それと比べて付きすぎている枠連を買う。
 
-import { TYPES, evaluate, growthRate } from './engine.js';
+import { TYPES, evaluate } from './engine.js';
 
 export const RULES = {
-  types: ['win', 'place', 'bracket', 'quinella', 'wide', 'trio'],
-  marketWeight: 0.5,
-  minTop: 0.15, // 1 位の勝率がこれ以下なら見送る
-  minProb: 0.04, // 25 回に 1 回より当たりにくい馬券は買わない
-  raceShare: 0.5, // 1 レースに使うのは払戻の目標の半分まで。1 点当たれば、使った額の 2 倍前後が戻る
+  hit: 0.3, // 当たる見込みの合計がここに届くまで、割のよい順に足す
+  maxHit: 0.4, // 足すとここを超える組は飛ばす
+  minProb: 0.02, // 50 回に 1 回より当たりにくい組は買わない
+  trust: 0.55, // 付きすぎている分のうち、本当の得とみなす割合
 };
-// 期待値がいくつ以上なら買い、いくつを割ったら見送るか。複勝・ワイドは下限のオッズで見る分、余裕が最初から入っている。
-const NEED = { fixed: { enter: 1.1, stay: 1 }, range: { enter: 1, stay: 0.95 } };
-export const needOf = (type) => (TYPES[type].range ? NEED.range : NEED.fixed);
+/** 設定と、推定回収率の下限。 */
+export const GRADES = [[6, 1.1], [5, 1.05], [4, 1], [3, 0.95], [2, 0.9], [1, 0]];
+export const BUY = 4; // 買うのはこの設定から
+export const gradeOf = (rate) => GRADES.find(([, from]) => rate >= from - 1e-9)[0];
 
 const MINUTE = 60_000;
-export const DECIDE = 6 * MINUTE; // 買い目を決めて買い始める時刻。ゆまは約 6 分前、Mamba は 5 分前のオッズで決めている
+export const DECIDE = 6 * MINUTE; // 買い目を決める時刻
 export const LAST = 2 * MINUTE; // ネット投票は発走の 1〜2 分前に締め切られる
 
 /** 買う時期。before: まだ仮 / now: 買いどき / last: 締切まぎわ / over: 発走済み */
@@ -32,46 +31,67 @@ export function phaseOf(start, now = Date.now()) {
 /** 当たったときに payout 円くらい戻る金額(100 円単位)。 */
 export const stakeFor = (payout, odds) => Math.max(100, Math.round(payout / odds / 100) * 100);
 
-const idOf = (bet) => `${bet.type}:${bet.key}`;
+const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+const inOrder = (a, b) => (a < b ? `${a}-${b}` : `${b}-${a}`);
+
+/** 枠連の組ごとの確率。馬連のオッズがそろっていればそれを、まだなら単勝オッズを使う。どちらも無ければ null。 */
+function frameChances(horses, odds, discount) {
+  const live = horses.filter((x) => !x.scratched);
+  const byFrame = new Map();
+  const add = (key, p) => byFrame.set(key, (byFrame.get(key) ?? 0) + p);
+  let missing = 0;
+  live.forEach((x, i) => live.slice(i + 1).forEach((y) => {
+    const price = odds.quinella?.[inOrder(x.num, y.num)];
+    if (price > 0) add(inOrder(x.frame, y.frame), 1 / price);
+    else missing++;
+  }));
+  if (missing > (live.length * (live.length - 1)) / 20) {
+    if (!live.some((x) => odds.win?.[x.num] > 0)) return null;
+    byFrame.clear();
+    const market = horses.map((x) => ({ ...x, win: odds.win[x.num] > 0 ? 1 / odds.win[x.num] : 0, top2: null, top3: null }));
+    for (const { key, prob } of evaluate(market, odds, { discount, types: ['bracket'] }).bets) add(key, prob);
+  }
+  const total = sum([...byFrame.values()]);
+  return new Map([...byFrame].map(([key, p]) => [key, p / total]));
+}
+
+/** 枠連を割のよい順に並べる。prob は、枠連のオッズにも一理あるとみて直した確率。fair は、控除率だけを引いた妥当なオッズ。 */
+function rank(chances, odds) {
+  const { rate } = TYPES.bracket;
+  const list = [...chances].filter(([key]) => odds.bracket[key] > 0)
+    .map(([key, p]) => ({ key, odds: odds.bracket[key], fair: rate / p, weight: p * ((odds.bracket[key] * p) / rate) ** (RULES.trust - 1) }));
+  const total = sum(list.map((x) => x.weight));
+  return list.map(({ weight, ...x }) => ({ type: 'bracket', nums: x.key.split('-').map(Number), prob: weight / total, ...x }))
+    .sort((a, b) => b.prob * b.odds - a.prob * a.odds);
+}
 
 /**
- * 1 レース分の買い目を決める。
- *   horses, odds  evaluate と同じもの
- *   discount      2着・3着の補正
- *   payout        1 点が当たったときの払戻の目標(円)
- *   kept          もう出してある買い目。見送りの線を割るまでは、金額もそのまま残す
- * 戻り値の near は、買い目が無いときに条件へいちばん近い馬券。単勝オッズが無いときは決められないので null を返す。
+ * 1 レース分の設定と買い目を決める。
+ *   horses   [{ num, frame, scratched, … }]
+ *   payout   1 点が当たったときの払戻の目標(円)
+ *   kept     もう決めた買い目 [{ key, stake }]。渡すと、組と金額はそのままで、いまのオッズでの見積もりだけを出す
+ * 戻り値の rate は推定回収率、hit は的中率の見込み。枠連の発売が無いレースは { grade: null, picks: [] }。まだ決められなければ null。
  */
-export function planRace(horses, odds, { discount, payout, kept = [] }) {
-  const options = { discount, types: RULES.types, rangeOdds: 'low' };
-  const own = evaluate(horses, odds, { ...options, marketWeight: RULES.marketWeight });
-  if (own.horses.every((x) => x.market == null)) return null;
-  const market = evaluate(horses, odds, { ...options, marketWeight: 1 }); // 単勝オッズから見た的中率。並びは own と同じ
-  const top = Math.max(...own.horses.map((x) => x.win));
-  const plan = { picks: [], total: 0, payout, top, close: top <= RULES.minTop, near: null };
-  if (plan.close) return plan;
-
-  const held = new Map(kept.map((bet) => [idOf(bet), bet]));
-  const found = own.bets.map((bet, i) => {
-    // 単勝オッズから見て付きすぎている組み合わせは、うまい話ではなく見落としのことが多い。低いほうのオッズで判断する。
-    const fair = bet.type === 'win' ? Infinity : TYPES[bet.type].rate / market.bets[i].prob;
-    const judged = Math.min(bet.odds, fair);
-    const { enter, stay } = needOf(bet.type);
-    const old = held.get(idOf(bet));
-    return { bet, old, stay, growth: growthRate(bet.prob, judged), reach: (bet.prob * judged) / (old ? stay : enter) };
-  }).filter(({ bet, old }) => old || bet.prob >= RULES.minProb);
-
-  const ready = found.filter((x) => x.reach >= 1).sort((a, b) => Boolean(b.old) - Boolean(a.old) || b.growth - a.growth);
-  for (const { bet, old, stay } of ready) {
-    const stake = old?.stake ?? stakeFor(payout, bet.odds);
-    if (plan.total + stake > payout * RULES.raceShare) continue;
-    plan.total += stake;
-    const { type, key, nums, prob, odds: price, low, high, ev } = bet;
-    plan.picks.push({ type, key, nums, prob, odds: price, low, high, ev, stake, limit: Math.ceil((stay / prob) * 10 - 1e-9) / 10 });
+export function planRace(horses, odds, { discount, payout, kept = null }) {
+  if (!Object.keys(odds.bracket ?? {}).length) return Object.keys(odds.win ?? {}).length ? { grade: null, rate: 0, hit: 0, picks: [], total: 0, payout } : null;
+  const chances = frameChances(horses, odds, discount);
+  if (!chances) return null;
+  const ranked = rank(chances, odds);
+  let picks = [];
+  if (kept) {
+    const stakes = new Map(kept.map((x) => [x.key, x.stake]));
+    picks = ranked.filter((x) => stakes.has(x.key)).map((x) => ({ ...x, stake: stakes.get(x.key) }));
+  } else {
+    let hit = 0;
+    for (const x of ranked) {
+      if (hit >= RULES.hit) break;
+      if (x.prob < RULES.minProb || hit + x.prob > RULES.maxHit) continue;
+      hit += x.prob;
+      picks.push({ ...x, stake: stakeFor(payout, x.odds) });
+    }
   }
-  if (!plan.picks.length && found.length) {
-    const { bet, reach } = found.reduce((a, b) => (b.reach > a.reach ? b : a));
-    plan.near = { type: bet.type, key: bet.key, ev: reach * needOf(bet.type).enter };
-  }
-  return plan;
+  if (!picks.length) return null;
+  const total = sum(picks.map((x) => x.stake));
+  const rate = sum(picks.map((x) => x.prob * x.odds * x.stake)) / total;
+  return { grade: gradeOf(rate), rate, hit: sum(picks.map((x) => x.prob)), picks, total, payout };
 }

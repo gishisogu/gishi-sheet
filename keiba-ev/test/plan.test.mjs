@@ -1,82 +1,104 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { TYPES, evaluate, frameOf } from '../public/lib/engine.js';
-import { DECIDE, LAST, RULES, needOf, phaseOf, planRace, stakeFor } from '../public/lib/plan.js';
+import { frameOf } from '../public/lib/engine.js';
+import { DECIDE, GRADES, LAST, RULES, gradeOf, phaseOf, planRace, stakeFor } from '../public/lib/plan.js';
 import { makeMarket, videoField } from './market.mjs';
 
-const normal = (xs) => { const t = xs.reduce((a, b) => a + b, 0); return xs.map((x) => x / t); };
-const market = videoField();
-const { odds } = makeMarket(market);
-/** 市場より高く買っている馬を { 馬番: 倍率 } で渡す。 */
-const horses = (boost = {}, base = market) => normal(base.map((p, i) => p * (boost[i + 1] ?? 1)))
-  .map((win, i) => ({ num: i + 1, frame: frameOf(i + 1, base.length), win, top2: null, top3: null }));
-const discount = { lambda: 0.8, tau: 0.7 };
-const plan = (list, options = {}, prices = odds) => planRace(list, prices, { discount, payout: 3000, ...options });
-const id = (b) => `${b.type}:${b.key}`;
-const liked = horses({ 11: 4, 14: 3 }); // 市場では 4〜5 番手より下の 2 頭を、予想が高く買っている
+const field = videoField();
+const { odds } = makeMarket(field);
+const horses = field.map((_, i) => ({ num: i + 1, frame: frameOf(i + 1, field.length), scratched: false }));
+const plan = (prices = odds, options = {}, list = horses) => planRace(list, prices, { discount: { lambda: 0.8, tau: 0.7 }, payout: 3000, ...options });
+/** 枠連のうち keys だけを、妥当な値の times 倍にする。 */
+const generous = (keys, times) => ({ ...odds, bracket: Object.fromEntries(Object.entries(odds.bracket).map(([k, v]) => [k, keys.includes(k) ? v * times : v])) });
+const popular = Object.entries(odds.bracket).sort(([, a], [, b]) => a - b).map(([k]) => k);
+const near = (a, b, within, note) => assert.ok(Math.abs(a - b) <= within, `${note ?? ''} ${a} ≠ ${b}`);
 
-test('予想がオッズと同じ見立てなら、買うものは無い', () => {
-  const p = plan(horses());
-  assert.deepEqual([p.picks, p.total, p.close], [[], 0, false]);
-  assert.ok(p.near.ev < needOf(p.near.type).enter, 'いちばん近い馬券と、足りない期待値を教える');
+test('枠連が馬連と釣り合っていれば、推定回収率は控除率どおりで設定1', () => {
+  const p = plan();
+  near(p.rate, 0.775, 0.01);
+  assert.equal(p.grade, 1);
+  assert.ok(p.hit >= RULES.hit && p.hit <= RULES.maxHit, `的中の見込み ${p.hit}`);
+  assert.equal(p.total, p.picks.reduce((n, x) => n + x.stake, 0));
+  assert.ok(p.picks.every((x) => x.type === 'bracket' && x.prob >= RULES.minProb));
+  near(p.picks.reduce((n, x) => n + x.odds / x.fair, 0) / p.picks.length, 1, 0.02, '妥当な値と同じ');
 });
 
-test('予想がオッズより高く買っている馬を絡めて、条件を満たす馬券だけを買う', () => {
-  const p = plan(liked);
-  assert.ok(p.picks.length >= 3);
-  assert.ok(p.picks.every((b) => b.nums.includes(11) || b.nums.includes(14) || b.type === 'bracket'));
-  for (const b of p.picks) {
-    assert.ok(RULES.types.includes(b.type), '馬単と3連単は買わない');
-    assert.ok(b.prob >= RULES.minProb, `${id(b)} 当たりにくすぎる`);
-    assert.ok(b.prob * b.odds >= needOf(b.type).enter - 1e-9, `${id(b)} 期待値が足りない`);
-    assert.ok(b.limit < b.odds, '見送りの線は、いまのオッズより下にある');
-    if (TYPES[b.type].range) assert.equal(b.odds, odds[b.type][b.key][0], '複勝・ワイドは下限のオッズで見る');
+test('付きすぎている組から先に買う。ズレは全部を信じず、割り引いて見積もる', () => {
+  const keys = [popular[2], popular[4], popular[6]];
+  const p = plan(generous(keys, 2));
+  assert.deepEqual(p.picks.slice(0, 3).map((x) => x.key).sort(), [...keys].sort());
+  assert.ok(p.rate > plan().rate + 0.1);
+  for (const x of p.picks.filter((b) => keys.includes(b.key))) {
+    near(x.odds / x.fair, 2, 0.05);
+    assert.ok(x.prob < (0.775 / x.fair) * 0.9, '馬連から見た確率より低く見る');
+    assert.ok(x.prob * x.odds > 1 && x.prob * x.odds < 0.775 * 2);
   }
-  assert.equal(p.total, p.picks.reduce((n, b) => n + b.stake, 0));
-  assert.ok(p.total <= 3000 * RULES.raceShare);
 });
 
-test('的中率は、予想とオッズの中間に置く', () => {
-  const win = plan(liked).picks.find((b) => id(b) === 'win:11') ?? evaluate(liked, odds, { discount, marketWeight: RULES.marketWeight, types: ['win'] }).bets.find((b) => b.key === '11');
-  assert.ok(win.prob < liked[10].win && win.prob > market[10], '予想より低く、市場より高い');
-  assert.ok(Math.abs(win.prob / Math.sqrt(liked[10].win * market[10]) - 1) < 0.15);
+test('設定は推定回収率で決まる', () => {
+  assert.deepEqual([1.3, 1.1, 1.0999, 1.05, 1, 0.95, 0.9, 0.8999, 0.5].map(gradeOf), [6, 6, 5, 5, 4, 3, 2, 1, 1]);
+  const grades = [1, 1.3, 1.6, 2, 2.6].map((times) => plan(generous(popular.slice(1, 5), times)).grade);
+  assert.deepEqual(grades, [...grades].sort());
+  assert.equal(grades.at(-1), GRADES[0][0]);
+});
+
+test('馬連のオッズがそろうまでは、単勝オッズから妥当な値を出す', () => {
+  const keys = popular.slice(2, 5);
+  const full = plan(generous(keys, 1.8));
+  const early = plan({ ...generous(keys, 1.8), quinella: Object.fromEntries(Object.entries(odds.quinella).slice(0, 20)) });
+  assert.deepEqual(early.picks.slice(0, 3).map((x) => x.key).sort(), full.picks.slice(0, 3).map((x) => x.key).sort());
+  near(early.rate, full.rate, 0.03);
+  assert.equal(plan({ bracket: odds.bracket }), null, 'どちらも無ければ決めない');
+});
+
+test('枠連の発売が無いレースは対象外。オッズが無いうちは決めない', () => {
+  assert.deepEqual([plan({ ...odds, bracket: undefined }).grade, plan({ ...odds, bracket: {} }).picks], [null, []]);
+  assert.equal(plan({}), null);
 });
 
 test('どれが当たっても同じくらい戻るように、金額を 100 円単位で決める', () => {
   assert.deepEqual([[3000, 7.5], [3000, 13], [3000, 29], [3000, 80], [10000, 12.4]].map(([payout, price]) => stakeFor(payout, price)), [400, 200, 100, 100, 800]);
-  const p = plan(liked, { payout: 50000 });
-  for (const b of p.picks) assert.ok(Math.abs(b.stake * b.odds - 50000) <= 50 * b.odds + 1e-6, `${id(b)} ${b.stake}円 × ${b.odds}`);
+  const p = plan(odds, { payout: 100000 });
+  for (const x of p.picks) assert.ok(Math.abs(x.stake * x.odds - 100000) <= 50 * x.odds + 1e-6);
+  near((p.total * p.rate) / p.hit, 100000, 2500, '当たれば目安どおり戻る');
 });
 
-test('1 位でも勝率 15% 以下のレースは見送る', () => {
-  const even = new Array(16).fill(1 / 16);
-  const p = plan(horses({ 5: 3 }, even), {}, makeMarket(even).odds);
-  assert.ok(p.top < 0.15);
-  assert.deepEqual([p.close, p.picks.length, p.near], [true, 0, null]);
+test('決めた買い目は、組も金額も変えずに、見積もりだけを直す', () => {
+  const first = plan(generous(popular.slice(2, 5), 2));
+  const later = plan(odds, { kept: first.picks });
+  assert.deepEqual(later.picks.map((x) => [x.key, x.stake]).sort(), first.picks.map((x) => [x.key, x.stake]).sort());
+  assert.ok(later.grade < first.grade, '付きすぎが消えれば、設定も下がる');
+  assert.equal(plan({ ...odds, bracket: { '1-2': 5 } }, { kept: [{ key: '3-4', stake: 100 }] }), null, '決めた組のオッズが消えたら見積もれない');
 });
 
-test('単勝オッズから見て付きすぎている組み合わせは、期待値が高く見えても買わない', () => {
-  const strange = { ...odds, quinella: { ...odds.quinella, '1-4': odds.quinella['1-4'] * 3 } };
-  const raw = evaluate(horses(), strange, { discount, marketWeight: RULES.marketWeight }).bets.find((b) => id(b) === 'quinella:1-4');
-  assert.ok(raw.ev > 2);
-  assert.deepEqual(plan(horses(), {}, strange).picks, []);
+test('取り消した馬の分は、確率に入れない', () => {
+  const list = horses.map((x) => ({ ...x, scratched: x.num === 11 }));
+  const left = { ...odds, quinella: Object.fromEntries(Object.entries(odds.quinella).filter(([k]) => !k.split('-').includes('11'))) };
+  const f = horses[10].frame;
+  const fairOf = (p, key) => p.picks.find((x) => x.key === key)?.fair;
+  const key = plan(left, {}, list).picks.map((x) => x.key).find((k) => k.split('-').includes(String(f)));
+  if (key) assert.ok(fairOf(plan(left, {}, list), key) > (0.775 / plan(odds, { kept: [{ key, stake: 100 }] }).picks[0].prob) * 0.9);
+  assert.ok(plan(left, {}, list).hit <= RULES.maxHit);
 });
 
-test('出した買い目は、少し下がっても見送りの線を割るまで金額ごと残す', () => {
-  const first = plan(liked);
-  const [pick] = first.picks.filter((b) => b.type === 'quinella');
-  const at = (price) => ({ ...odds, quinella: { ...odds.quinella, [pick.key]: price } });
-  const lower = Math.ceil(((needOf('quinella').enter + needOf('quinella').stay) / 2 / pick.prob) * 10) / 10; // 買い始める線と見送りの線の間
-  assert.ok(!plan(liked, {}, at(lower)).picks.some((b) => id(b) === id(pick)), '新しくは買わない');
-  const held = plan(liked, { kept: first.picks }, at(lower)).picks.find((b) => id(b) === id(pick));
-  assert.equal(held.stake, pick.stake);
-  assert.ok(!plan(liked, { kept: first.picks }, at(pick.limit - 0.2)).picks.some((b) => id(b) === id(pick)), '線を割ったら外す');
-});
-
-test('単勝オッズが無いうちは決めない。取り消した馬は使わない', () => {
-  assert.equal(plan(liked, {}, { ...odds, win: {} }), null);
-  const out = liked.map((x) => (x.num === 11 ? { ...x, scratched: true } : x));
-  assert.ok(plan(out).picks.every((b) => b.type === 'bracket' || !b.nums.includes(11)));
+test('どんなオッズでも、決まりを破る買い目は出さない', () => {
+  let seed = 5;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let i = 0; i < 300; i++) {
+    const n = 9 + Math.floor(rnd() * 10);
+    const raw = Array.from({ length: n }, () => Math.exp(2.5 * rnd()));
+    const total = raw.reduce((a, b) => a + b, 0);
+    const market = makeMarket(raw.map((x) => x / total)).odds;
+    const noisy = { ...market, bracket: Object.fromEntries(Object.entries(market.bracket).map(([k, v]) => [k, Math.max(1, v * Math.exp(1.2 * (rnd() - 0.5)))])) };
+    const list = raw.map((_, x) => ({ num: x + 1, frame: frameOf(x + 1, n), scratched: false }));
+    const p = plan(noisy, { payout: [1000, 3000, 100000][i % 3] }, list);
+    assert.ok(p && p.picks.length, `${n}頭`);
+    assert.ok(p.hit <= RULES.maxHit + 1e-9 && p.hit > 0 && p.rate > 0.4 && p.rate < 2, `${n}頭 ${p.hit} ${p.rate}`);
+    assert.equal(new Set(p.picks.map((x) => x.key)).size, p.picks.length);
+    assert.ok(p.picks.every((x) => x.stake >= 100 && x.stake % 100 === 0 && x.odds === noisy.bracket[x.key] && x.prob >= RULES.minProb));
+    const ev = p.picks.map((x) => x.prob * x.odds);
+    assert.ok(ev.every((x, k) => k === 0 || x <= ev[k - 1] + 1e-9), '割のよい順');
+  }
 });
 
 test('買う時期は、発走 6 分前から 2 分前', () => {

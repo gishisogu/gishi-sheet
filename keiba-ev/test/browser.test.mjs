@@ -8,7 +8,7 @@ import { parseOdds } from '../public/lib/jv.js';
 import { planRace } from '../public/lib/plan.js';
 import { parseRaceId, raceId } from '../public/lib/race.js';
 import { SITE, blogPage, topPage } from './blog.mjs';
-import { dayRecords, oddsRecords } from './jvdata.mjs';
+import { dayRecords, oddsRecords, payoutRecord } from './jvdata.mjs';
 import { makeMarket, videoField } from './market.mjs';
 import { NOT_YET, problem, startMockPc } from './mock-pc.mjs';
 
@@ -35,10 +35,14 @@ const mix = (values, by) => {
 const LETTERS = 'アイウエオカキクケコサシスセソタチ';
 const nameOf = ({ track, number }, i) => `${LETTERS[i]}${LETTERS[number]}${track === 6 ? 'ナカヤマ' : 'ハンシン'}`;
 const own = ({ track, number }) => mix(field, (i) => 0.3 * Math.sin(i * number + track));
-const marketOf = (r, shift = 0) => makeMarket(mix(own(r), (i) => shift * Math.sin(i * 1.7 + 1)));
-const LIKED = [10, 13]; // 中山11R だけ、予想がオッズよりずっと高く買っている馬(11番と14番)。作戦の買い目が出るレースになる
+const GENEROUS = ['1-2', '2-6', '6-7']; // 中山11R だけ、この枠連がほかの券種と比べてずっと高く付いている。設定の高いレースになる
+const marketOf = (r, shift = 0) => {
+  const market = makeMarket(mix(own(r), (i) => shift * Math.sin(i * 1.7 + 1)));
+  if (raceId(r) === ID) for (const key of GENEROUS) market.odds.bracket[key] = Math.round(market.odds.bracket[key] * 22) / 10;
+  return market;
+};
 const predicted = (r) => {
-  const win = mix(own(r), (i) => (raceId(r) === ID && LIKED.includes(i) ? 2 : 0.4 * Math.sin(i * 2.3 + r.number)));
+  const win = mix(own(r), (i) => 0.4 * Math.sin(i * 2.3 + r.number));
   const top3 = makeMarket(win).prob.top3;
   return win.map((p, i) => ({ num: i + 1, name: nameOf(r, i), win: +p.toFixed(6), top3: +top3[i].toFixed(6) }));
 };
@@ -46,11 +50,12 @@ const inputs = (r, shift = 0) => [
   predicted(r).map(({ num, win, top3 }) => ({ num, frame: null, win, top2: null, top3 })), parseOdds(oddsRecords(r, marketOf(r, shift).odds), r).odds,
 ];
 const expected = (r, shift) => evaluate(...inputs(r, shift)).bets.filter((b) => b.ev >= 1);
-/** 作戦の買い目。画面と同じ順に「券種:組み合わせ 金額」。 */
-const planned = (r, shift, payout = 3000) => {
-  const [horses, odds] = inputs(r, shift);
-  return planRace(horses, odds, { discount: evaluate(horses, odds).discount, payout });
+/** 設定判別と買い目。 */
+const planned = (r, shift, payout = 3000, kept = null) => {
+  const snapshot = parseOdds(oddsRecords(r, marketOf(r, shift).odds), r);
+  return planRace(snapshot.horses, snapshot.odds, { payout, kept });
 };
+const rateText = (rate) => `${Math.floor(rate * 100 + 1e-9)}%`;
 const points = (bets) => bets.length.toLocaleString('ja-JP');
 
 const posts = [[9, '阪神', '202609050712'], [6, '中山', '202606050712']].map(([track, name, id]) => ({
@@ -65,10 +70,11 @@ const site = {
   day: (date) => {
     if (site.fail) return site.fail;
     if (date !== TODAY) return NOT_YET;
-    return Buffer.concat([6, 9].flatMap((track) => Object.keys(STARTS).map((n) => {
+    const results = Object.entries(site.results).map(([id, paid]) => payoutRecord(parseRaceId(id), paid));
+    return Buffer.concat([...results, ...[6, 9].flatMap((track) => Object.keys(STARTS).map((n) => {
       const r = race(track, +n);
       return dayRecords(r, { name: `テスト${n}Ｒ`, start: clockOf(r).replace(':', ''), names: LETTERS.split('').map((_, i) => nameOf(r, i)), scratched: raceId(r) === ID ? site.scratched : [] });
-    })));
+    }))]);
   },
   odds: (id) => {
     if (site.fail) return site.fail;
@@ -126,7 +132,7 @@ before(async () => {
   [browser, pc] = await Promise.all([engine.launch(), startMockPc(site)]);
 });
 beforeEach(() => {
-  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, requests: [] });
+  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, results: {}, requests: [] });
   errors = [];
 });
 after(async () => {
@@ -150,8 +156,8 @@ test('開くだけで、きょうの全予想を読み、次のレースの買�
   await row.click();
   assert.match(await text('.detail'), /見送りの目安/);
   assert.equal(await page.locator('.new').count(), 0);
-  assert.match(await text('.plan h2'), /^作戦の買い目\s*見送り$/, '条件に合う馬券が無ければ、見送りと理由を出す');
-  assert.match(await text('.plan p'), /^条件に合う馬券がありません。いちばん近い馬連 2-11で期待値 103%\(110%から買い\)。$/);
+  assert.match(await text('.plan h2'), /^設定1\s*推定回収率 7[5-9]%\s*見送り$/, '枠連がほかの券種と釣り合っているレースは、控除率どおりの設定1');
+  assert.match(await text('.plan p'), /^買うのは設定4以上だけです。下は記録用の買い目で、買いません。$/);
   await page.click('#bets .chips >> text="3連単"');
   assert.equal(await page.locator('.bet').count(), Math.min(100, want.filter((b) => b.type === 'trifecta').length));
   const reads = site.requests.filter((x) => x.includes('/api/page')).length;
@@ -168,9 +174,10 @@ test('ほかのレースも裏で調べ、全レースの買い目を 1 つの�
   const left = [race(9, 11), race(6, 11), race(6, 12), race(9, 12)];
   const wants = left.map((r) => expected(r));
   const total = points(wants.flat());
-  const picks = left.map((r) => planned(r).picks.length);
+  const grades = left.map((r) => planned(r).grade);
+  assert.ok(grades[1] >= 4 && grades.every((g, i) => i === 1 || g === 1), String(grades));
   assert.deepEqual(await page.locator('[aria-label=レース] .chip').allTextContents(),
-    [`全レース${picks.reduce((a, b) => a + b)}点`, ...['阪神11R15:30', '中山11R15:45', '中山12R16:10', '阪神12R16:10'].map((label, i) => label + (picks[i] ? `${picks[i]}点` : '見送り'))]);
+    [`全レース最高は設定${grades[1]}`, ...['阪神11R15:30', '中山11R15:45', '中山12R16:10', '阪神12R16:10'].map((label, i) => `${label}設定${grades[i]}`)]);
   await page.click('text=全レース');
   assert.equal(await text('#bets .summary'), `これから発走する4レースの全21,496点を計算し、条件に合うのは ${total}点(オッズは 14:59 時点)`);
   await page.selectOption('.filters select >> nth=2', 'ev');
@@ -185,38 +192,80 @@ test('ほかのレースも裏で調べ、全レースの買い目を 1 つの�
   assert.deepEqual(errors, []);
 });
 
-test('作戦の買い目: 金額と見送りの線を出す。発走 6 分前に「買いどき」となり、発走後は最後の買い目を残す', options, async () => {
+test('設定判別: 全レースを推定回収率の順に並べ、発走 6 分前に買い目を決め、払戻が出たら成績に付ける', options, async () => {
   const r = race(6, 11);
   const minute = 60_000;
-  const wanted = (payout) => planned(r, 0, payout).picks.map((b) => [TYPES[b.type].label, b.key, `${b.stake.toLocaleString('ja-JP')}円`]);
+  const wanted = (p) => p.picks.map((b) => [b.key, `${b.stake.toLocaleString('ja-JP')}円`]);
   const shown = () => page.locator('.picks li').evaluateAll((rows) => rows.map((row) => [
-    row.querySelector('.type').textContent, [...row.querySelectorAll('.combo .n')].map((n) => n.textContent).join('-'), row.querySelector('.stake').textContent]));
-  assert.ok(wanted().length >= 2);
-  await open({ at: NOW + 38 * minute });
-  await until('.plan h2', '作戦の買い目仮');
+    [...row.querySelectorAll('.combo .n')].map((n) => n.textContent).join('-'), row.querySelector('.stake').textContent]));
+  const best = planned(r);
+  assert.ok(best.grade >= 4 && best.picks.length >= 3);
+  await open({ at: NOW + 37 * minute });
+  await until('.plan h2', `設定${best.grade}`);
   assert.equal(await text('#race'), '中山11R');
-  assert.match(await text('.plan p'), /買うのは15:39を過ぎてから/);
-  assert.deepEqual(await shown(), wanted());
-  const [first] = planned(r).picks;
-  assert.match(await page.locator('.picks li').first().innerText(), new RegExp(`${first.odds.toFixed(1)}倍。${first.limit.toFixed(1)}倍を切ったら見送り`));
+  assert.equal((await text('.plan h2')).replace(/\s+/g, ' '), `設定${best.grade} 推定回収率 ${rateText(best.rate)} 仮`);
+  assert.match(await text('.plan p'), /^買い目は15:39に決まります。それまではオッズが動くので仮のものです。$/);
+  assert.deepEqual(await shown(), wanted(best));
+  assert.match(await page.locator('.picks li').first().innerText(), new RegExp(`${best.picks[0].odds.toFixed(1)}倍\\(妥当な値は${best.picks[0].fair.toFixed(1)}倍\\)`));
   await page.selectOption('.plan select', '10000');
-  assert.deepEqual(await shown(), wanted(10000), '払戻の目安を変えると、金額も変わる');
-  await pass(80);
-  await until('.plan h2', '買いどき');
-  assert.match(await text('.plan p'), /15:43まで/);
-  await page.click('text=全レース');
-  assert.deepEqual(await page.locator('.plan h3').allInnerTexts().then((x) => x.map((t) => t.replace(/\s+/g, ' '))), ['中山11R(15:45発走) 買いどき']);
-  assert.equal(await text('.plan .skip'), '見送り: 中山12R、阪神12R');
-  assert.deepEqual(await shown(), wanted(10000));
+  assert.deepEqual(await shown(), wanted(planned(r, 0, 10000)), '払戻の目安を変えると、金額も変わる');
 
-  await open({ at: NOW + 43.5 * minute });
-  await until('.plan h2', '締切まぎわ');
-  const last = await shown();
-  site.shift = 0.4;
+  await pass(80); // 15:38:20 ごろまで
+  site.shift = 0.3; // 決まる前に動いたオッズで決める
+  await pass(75);
+  await until('.plan h2', '買い目確定');
+  const fixed = planned(r, 0.3, 10000);
+  assert.deepEqual(await shown(), wanted(fixed));
+  assert.match(await text('.plan p'), fixed.grade >= 4 ? /^買うなら、いまから15:43までです/ : /^買うのは設定4以上だけです/);
+  site.shift = 0; // 決まったあとの動きでは、組も金額も変えない
+  await pass(40);
+  assert.deepEqual(new Set((await shown()).map(String)), new Set(wanted(fixed).map(String)));
+  const now = planned(r, 0, 10000, fixed.picks);
+  assert.match(await text('.plan h2'), new RegExp(`^設定${now.grade}\\s*推定回収率 ${rateText(now.rate)}`), '見積もりは、いまのオッズで直す');
+  await page.click('text=全レース');
+  const order = [r, race(9, 12), race(6, 12)].map((x) => [x, x === r ? now : planned(x)]).sort((a, b) => b[1].rate - a[1].rate);
+  assert.deepEqual((await page.locator('.rank').allInnerTexts()).map((t) => t.split(/\s+/).slice(0, 2).join(' ')), order.map(([x, p]) => `設定${p.grade} ${x.track === 6 ? '中山' : '阪神'}${x.number}R${clockOf(x)}`));
+
+  const [won] = fixed.picks;
   site.kind = '4'; // 確定オッズ
-  await pass(110);
-  await until('.plan h2', '発走済み');
-  assert.deepEqual(await shown(), last, '確定したオッズで選び直さない');
+  site.results = { [ID]: { bracket: { [won.key]: 12.3 } } };
+  await page.clock.fastForward(12 * minute);
+  await pass(65);
+  await show('record');
+  const back = `${(won.stake * 12.3).toLocaleString('ja-JP')}円`;
+  await until('#record', `中山11R設定${fixed.grade}${fixed.total.toLocaleString('ja-JP')}円${back}`);
+  assert.match(await text('.record tbody tr:last-child'), new RegExp(`^全部\\s+1\\s+100.0%\\s+${rateText((won.stake * 12.3) / fixed.total)}`));
+  await page.reload();
+  await show('record');
+  await until('#record', back);
+  await page.click('#race');
+  await page.click(`#picker [data-race="${ID}"]`);
+  await show('bets');
+  await until('.plan', `的中しました\\(枠連 ${won.key}\\)。${back}戻りました`);
+  assert.equal(await page.locator('.picks li.won').count(), 1);
+  assert.deepEqual(new Set((await shown()).map(String)), new Set(wanted(fixed).map(String)), '読み直しても、決めた買い目のまま');
+  assert.deepEqual(errors, []);
+});
+
+test('パソコンでは、ほかの画面を見ている間も全レースの買い目を記録する。iPhone では休む', options, async () => {
+  const hide = () => page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); });
+  const kept = () => page.evaluate(() => Object.keys(JSON.parse(localStorage['keiba-ev-records'] ?? '{}')).sort());
+  await open({ at: NOW + 55 * 60_000 }); // 15:55
+  await until('#bets .summary', '条件に合うのは');
+  await hide();
+  for (let i = 0; i < 14; i++) { // 裏に回ったタブの時計は、1 分に 1 回しか進まない
+    await page.clock.fastForward(60_000);
+    await pass(1);
+  }
+  assert.deepEqual(await kept(), [raceId(race(6, 12)), raceId(race(9, 12))]);
+  site.status = { ...site.status, local: false };
+  await open({ at: NOW + 55 * 60_000 });
+  await until('#bets .summary', '条件に合うのは');
+  await hide();
+  const before = site.requests.length;
+  await pass(120);
+  assert.ok(site.requests.length - before <= 1);
+  site.status = { ...site.status, local: true };
   assert.deepEqual(errors, []);
 });
 
@@ -241,9 +290,10 @@ test('裏で調べているレースの更新が失敗し続けたら、古い�
 test('予想サイトを読めないときは、理由を出す', options, async () => {
   site.down = problem(502, 'http', '予想サイトを読めません(HTTP 503)。');
   await open();
-  await until('#bets .empty', '予想が見つかりませんでした予想サイトを読めません\\(HTTP 503\\)。予想ページの URL を入れるか');
+  await until('#bets .empty', '阪神11Rの予想がまだありません予想サイトを読めません\\(HTTP 503\\)。予想を読み込むと');
+  await until('.plan h2', '設定1'); // 設定判別は、予想が無くてもオッズだけでできる
   site.down = null;
-  await page.click('text=予想を読み込む');
+  await page.click('#bets .empty button');
   await page.click('text=新着を調べ直す');
   await until('#prediction', '新着の予想を8レース分、読み直しました');
   await until('#odds-time', '時点');
@@ -392,7 +442,7 @@ test('スマホ・小さいスマホ・パソコンの幅で横にはみ出さ�
   await page.click('text=全レース');
   for (const width of [320, 375, 430, 1000, 1440]) {
     await page.setViewportSize({ width, height: 800 });
-    for (const view of ['bets', 'odds', 'prediction', 'settings']) {
+    for (const view of ['bets', 'odds', 'prediction', 'record', 'settings']) {
       const tab = page.locator(`#tabs [data-view=${view}]`);
       if (!await tab.isVisible()) continue;
       await tab.click();

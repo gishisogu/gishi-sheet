@@ -358,7 +358,7 @@ test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分
   assert.match(await text('.stars .record tbody tr:nth-child(3)'), new RegExp(`^★の合計\\s+2\\s+100.0%\\s+${rateText(back / 7500)}\\s+\\+${(back - 7500).toLocaleString('ja-JP')}円$`));
   assert.match(await text('.stars .record tbody tr:nth-child(4)'), /^3連単の試し\s+1\s+100\.0%\s+470%\s+\+5,550円$/, '買っていないので、合計と資金には入れない');
   assert.match(await text('.stars .record tbody tr:nth-child(5)'), /^開発者風の単勝\s/);
-  assert.match(await text('.stars'), /開発者の直前予想を再現した勝率×単勝オッズが1\.10以上の馬を、100円ずつ買ったことにした参考です。式は公開された画像からの推定で、公表されたものではありません/);
+  assert.match(await text('.stars'), /開発者の直前予想を再現した勝率×単勝オッズが1\.10以上の馬を、100円ずつ買ったことにした参考です\(過去1年の成績を読み終えてからのレースだけ\)。式は公開された画像からの推定で、公表されたものではありません/);
   assert.match(await text('.stars'), new RegExp(`いまの資金は${(300_000 + back - 7500).toLocaleString('ja-JP')}円です`));
   await until('.stars', `決めたとき平均${rateText(kept.slips[0].ev)}、締め切り後の最終オッズでは平均${ev(modelNow())}`);
   await page.reload();

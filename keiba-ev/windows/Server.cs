@@ -864,14 +864,14 @@ namespace KeibaEv
             int mark = target.IndexOf('?');
             string path = Uri.UnescapeDataString(mark < 0 ? target : target.Substring(0, mark));
             Dictionary<string, string> query = Query(mark < 0 ? "" : target.Substring(mark + 1));
-            if (method == "POST" && (path == "/api/setup" || path == "/api/quit" || path == "/api/study" || path == "/api/allow"))
+            if (method == "POST" && (path == "/api/setup" || path == "/api/quit" || path == "/api/study" || path == "/api/form" || path == "/api/allow"))
             {
                 string origin = HeaderOf(headers, "Origin");
                 OnlyHere(local && (origin == "" || origin == "http://" + host));
                 if (path == "/api/setup") link.OpenSetup();
                 else if (path == "/api/quit") new Thread(Quit).Start();
                 else if (path == "/api/allow") Allow();
-                else if (body.Length > 0) shelf.Put("study", body);
+                else if (body.Length > 0) shelf.Put(path.Substring(5), body);
                 return Json("{}");
             }
             if (method != "GET" && method != "HEAD") throw new Problem(405, "method", "この操作はできません。");
@@ -892,7 +892,8 @@ namespace KeibaEv
                     string race = Need(query, "race", @"^20\d{10}$");
                     return Data(shelf.Get("0B41_" + race, () => link.Get("0B41", race, 0)));
                 case "/api/study": // 過去のオッズで検証した結果。パソコンの画面が置き、iPhone からも読む
-                    return Json(Encoding.UTF8.GetString(shelf.Find("study") ?? new byte[] { 123, 125 }));
+                case "/api/form": // 馬ごとの足し引きに使う、過去 1 年の成績の表。同じく
+                    return Json(Encoding.UTF8.GetString(shelf.Find(path.Substring(5)) ?? new byte[] { 123, 125 }));
                 case "/api/page":
                     string charset;
                     byte[] page = PredictionPage.Load(Need(query, "url", @"^.{1,2000}$"), out charset);

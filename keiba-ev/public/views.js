@@ -7,6 +7,7 @@ import {
 import { PACES, costOf, fundsNow, pointsOf, stakesFor } from './lib/bankroll.js';
 import { TYPES, TYPE_KEYS } from './lib/engine.js';
 import { comma, formatDuration, formatEv, formatOdds, formatOnce, formatProb, formatRange } from './lib/format.js';
+import { isCurrent } from './lib/gather.js';
 import { byGrade, liveRows, rivalRows, summarize, swing, tally } from './lib/ledger.js';
 import * as live from './lib/live.js';
 import { BUY, DECIDE, GRADES, LAST, PAST, phaseOf, staleFrames } from './lib/plan.js';
@@ -232,22 +233,59 @@ function slipList({ slips, result }, frames, names) {
   }));
 }
 
-/** 馬ごとの、複勝圏に来る確率(棒)と、いまのオッズで元が取れる確率(縦の線)。 */
-function field({ rows, slips }, frames, names, open) {
-  const chosen = new Set(slips.map((x) => x.num));
-  const shown = rows.filter((x, i) => open || i < TOP || chosen.has(x.num) || x.star);
-  const percent = (p) => `${Math.min(100, p * 100).toFixed(1)}%`;
+const REASONS = { bend: '人気', rides: '騎手', speed: '時計', finish: '着順', age: '年齢', sex: '性別', load: '斤量', change: '条件' };
+const signed = (x) => `${x < 0 ? '−' : '+'}${Math.abs(Math.round(x * 100))}`;
+/** 開発者風の勝率ができるまで。上げ下げの内訳は、効きの大きい順。 */
+function reasons({ before, rival: { mixed, win, parts } }) {
+  const list = Object.entries(parts).filter(([, x]) => Math.abs(x) >= 0.005).sort(([, a], [, b]) => Math.abs(b) - Math.abs(a));
+  return [`前日${formatProb(before)}・オッズと混ぜて${formatProb(mixed)}・調整${signed(win / mixed - 1)}%`, ...list.flatMap(([key, x]) => [' ', h('span', null, `${REASONS[key]}${signed(x)}`)])];
+}
+
+/** 馬の一覧の見かた。rows は、来そうな順の { num, star, price(オッズ), ev, prob(来る確率), need(元が取れる確率), why }。 */
+const LISTS = {
+  place: {
+    label: '複勝(★)', price: '複勝オッズ', chance: '複勝圏に来る確率', full: () => 1,
+    rows({ rows, slips }) {
+      const chosen = new Set(slips.map((x) => x.num));
+      return rows.map((x) => ({ num: x.num, star: chosen.has(x.num) || x.star, price: x.low ? formatRange(x.low, x.high) : '–', ev: x.pay ? x.ev : null, prob: x.place, need: x.pay && 1 / x.pay }));
+    },
+    legend: ({ told, formed }) => [`棒は3着以内に来る確率、縦の線はいまの複勝オッズで元が取れる確率。棒が線を超えるほど得で、期待値${formatEv(live.LINE)}以上に★を付けます(単勝${live.MAX_ODDS}倍未満の馬だけ)。確率は${
+      told ? '単勝オッズ9割・前日予想1割' : '単勝オッズだけ(前日予想なし)'}${formed ? 'に、過去1年の成績からの足し引きを加えて' : 'で'}計算しています。`],
+  },
+  win: {
+    label: '単勝(開発者風)', price: '単勝オッズ', chance: '勝つ確率', full: (rows) => Math.max(...rows.flatMap((x) => [x.prob, x.need])),
+    rows: ({ rows }) => rows.filter((x) => x.rival).sort((a, b) => b.rival.win - a.rival.win)
+      .map((x) => ({ num: x.num, star: x.rival.star, price: formatOdds(x.odds), ev: x.rival.ev, prob: x.rival.win, need: 1 / x.odds, why: reasons(x) })),
+    legend: () => [
+      `開発者の「直前予想」を、公開された画像(65頭分)から推定した式で再現したものです。オッズ${live.RIVAL.odds * 10}割・前日予想${(1 - live.RIVAL.odds) * 10}割で混ぜたあと、馬ごとに上げ下げします。棒は勝つ確率、縦の線は元が取れる確率で、期待値${formatEv(live.RIVAL.line)}以上に★を付けます。`,
+      '調整のうしろは、その内訳(%)です。人気は、本命と大穴を下げて中くらいの人気を上げる分。騎手は、この1年の騎乗数が少ないほど下げる分。ほかは、この1年の成績から見て単勝オッズが見落としている分です(条件は、間隔・競馬場・クラス・距離の変わり方)。',
+      `過去の${comma(live.RIVAL.past.races)}レースで、この単勝を全部買ったことにすると、回収率は${formatEv(live.RIVAL.past.rate)}(誤差±${Math.round(live.RIVAL.past.error * 100)}%)でした。買い目には入れていません。`,
+    ],
+  },
+};
+
+/** 馬ごとの、来る確率(棒)と、いまのオッズで元が取れる確率(縦の線)。 */
+function field({ rows, price, chance, full }, frames, names, open) {
+  const percent = (p) => `${Math.min(100, (p / full) * 100).toFixed(1)}%`;
   return h('ul', { className: 'field' },
-    h('li', { className: 'head' }, h('span', null, '馬'), h('span', null, '複勝オッズ'), h('span', null, '期待値')),
-    shown.map((x) => {
-      const star = chosen.has(x.num) || x.star;
-      return h('li', { className: star ? 'star' : '' },
-        h('span', { className: 'mark' }, live.MARKS[rows.indexOf(x)] ?? ''), badge(x.num, frames.get(x.num)), h('span', { className: 'who' }, names.get(x.num) ?? ''),
-        h('span', { className: 'price' }, x.low ? formatRange(x.low, x.high) : '–'), h('b', { className: x.ev >= 1 ? 'ev' : 'ev under' }, star && '★', x.pay ? formatEv(x.ev) : '–'),
-        h('span', { className: 'bar', title: x.pay ? `複勝圏に来る確率 ${formatProb(x.place)}。${formatProb(1 / x.pay)}より高ければ得` : null },
-          h('i', { style: `width:${percent(x.place)}` }), x.pay && h('u', { style: `left:${percent(1 / x.pay)}` })),
-        h('small', null, formatProb(x.place)));
-    }));
+    h('li', { className: 'head' }, h('span', null, '馬'), h('span', null, price), h('span', null, '期待値')),
+    rows.map((x, i) => (open || i < TOP || x.star) && h('li', { className: x.star ? 'star' : '' },
+      h('span', { className: 'mark' }, live.MARKS[i] ?? ''), badge(x.num, frames.get(x.num)), h('span', { className: 'who' }, names.get(x.num) ?? ''),
+      h('span', { className: 'price' }, x.price), h('b', { className: x.ev >= 1 ? 'ev' : 'ev under' }, x.star && '★', x.ev == null ? '–' : formatEv(x.ev)),
+      h('span', { className: 'bar', title: x.need ? `${chance} ${formatProb(x.prob)}。${formatProb(x.need)}より高ければ得` : null },
+        h('i', { style: `width:${percent(x.prob)}` }), x.need && h('u', { style: `left:${percent(x.need)}` })),
+      h('small', null, formatProb(x.prob)), x.why && h('small', { className: 'why' }, ...x.why))));
+}
+
+/** 馬ごとの足し引きに使う成績を、まだ読めていないときの説明。 */
+function formNote({ form, gather: { running, holding, error, done, weeks }, server }, actions) {
+  if (isCurrent(form, todayJst())) return null;
+  const what = '馬ごとの足し引きに使う、過去1年の成績';
+  const note = (text, action) => h('p', { className: 'legend' }, text, action);
+  if (!server.local) return form ? null : note(`${what}がまだありません。パソコンの画面が読み終えると、ここにも出ます。`);
+  if (holding) return note(`${what}は、レース中はオッズの更新を優先するので、${clockJst(holding)}ごろから読みます。`, button('いますぐ読む', () => actions.gatherForm({ atOnce: true }), 'button small'));
+  if (running) return note(error ? `${error.message}自動で試し直しています。` : `${what}を読んでいます(${weeks}週のうち${done}週)。`);
+  return error && note(`${what}を読めませんでした。${error.message}`, button('もう一度読む', () => actions.gatherForm({ atOnce: true }), 'button small'));
 }
 
 /** 直前モデルの欄。資金の入力は、更新のたびに消えてしまわないよう作り直さない。 */
@@ -264,9 +302,25 @@ function livePanel(actions, state) {
   const money = h('div', { className: 'money' }, h('label', null, 'いまの資金(円)', funds), pace, note);
   const panel = h('section', { className: 'panel live', 'aria-label': '直前モデル' }, body, money);
   let open = false; // 全頭を出すか
+  let shown = 'place'; // 馬の一覧の見かた
   let current = null;
+  const tabs = () => h('div', { className: 'switch', role: 'group', 'aria-label': '馬の一覧' },
+    Object.entries(LISTS).map(([key, { label }]) => button(label, () => { shown = key; draw(...current); }, '', { 'aria-pressed': String(key === shown) })));
 
-  function one({ cards, lives }, source, now) {
+  /** 1 レース分の馬の一覧と、その見かた。 */
+  function horsesOf({ live: model }, frames, names) {
+    const list = LISTS[shown];
+    const rows = list.rows(model);
+    const missing = model.skip === 'jump' ? SKIPS.jump : !model.told ? 'このレースは前日予想が無いので、計算できません。' : '過去1年の成績がそろうと、ここに出ます。';
+    return rows.length ? [
+      field({ ...list, rows, full: list.full(rows) }, frames, names, open),
+      rows.length > TOP && button(open ? '上位だけにする' : `全${rows.length}頭を見る`, () => { open = !open; draw(...current); }, 'button small'),
+      ...list.legend(model).map((x) => h('p', { className: 'legend' }, x)),
+    ] : [h('p', { className: 'legend' }, missing)];
+  }
+
+  function one(next, source, now) {
+    const { cards, lives } = next;
     const start = startOf(source.race, cards);
     const phase = livePhase(start, now);
     const { slips } = source.live;
@@ -278,29 +332,35 @@ function livePanel(actions, state) {
       h('p', null, liveAdvice(source.live, start, phase, entry)),
       slips.length > 0 && slipList({ slips, result }, frames, names),
       slips.length > 0 && h('p', { className: 'sum' }, '合計 ', h('b', null, yen(costOf(slips)))),
-      field(source.live, frames, names, open),
-      source.live.rows.length > TOP && button(open ? '上位だけにする' : `全${source.live.rows.length}頭を見る`, () => { open = !open; draw(...current); }, 'button small'),
-      h('p', { className: 'legend' }, `棒は3着以内に来る確率、縦の線はいまの複勝オッズで元が取れる確率。棒が線を超えるほど得で、期待値${formatEv(live.LINE)}以上に★を付けます(単勝${live.MAX_ODDS}倍未満の馬だけ)。確率は${source.live.told ? '単勝オッズ9割・前日予想1割' : '単勝オッズだけ(前日予想なし)'}で計算しています。`),
-    ].filter(Boolean);
+      tabs(),
+      ...horsesOf(source, frames, names),
+      formNote(next, actions),
+    ];
   }
 
   /** 全レースの★を発走順に。★の無いレースは、あと少しのものだけ出す。 */
-  function every({ cards, lives }, list, now) {
+  function every(next, list, now) {
+    const { cards, lives } = next;
     const near = (x) => (starsOf(x).length || x.live.skip ? [] : x.live.rows.filter((y) => y.odds < live.MAX_ODDS && y.ev >= NEAR));
-    const rows = list.map((x) => ({ source: x, stars: starsOf(x), near: near(x) })).filter((x) => x.stars.length || x.near.length);
-    const count = rows.filter((x) => x.stars.length).length;
+    const places = list.map((x) => (starsOf(x).length ? { race: x.race, star: true, bets: x.live.slips.filter((y) => y.type === 'place') } : { race: x.race, star: false, bets: near(x) }));
+    const wins = list.map((x) => ({ race: x.race, star: true, bets: x.live.rows.filter((y) => y.rival?.star).map((y) => ({ num: y.num, ev: y.rival.ev })) }));
+    const rows = (shown === 'place' ? places : wins).filter((x) => x.bets.length);
+    const count = rows.filter((x) => x.star).length;
     const today = tally(liveRows(Object.entries(lives).filter(([id]) => id.startsWith(todayJst(now))).map(([, x]) => x)));
-    const nums = (xs) => `${xs.join('・')}番`;
+    const heading = (title) => h('h2', null, count ? h('b', { className: 'grade g6' }, `★ ${count}レース`) : h('b', { className: 'grade' }, '★なし'), title);
     return [
-      h('h2', null, count ? h('b', { className: 'grade g6' }, `★ ${count}レース`) : h('b', { className: 'grade' }, '★なし'), '直前モデル'),
-      h('p', null, count ? '★のレースを、発走の10分前から投票の用意をして、3分前に決まった内容で買ってください。' : 'いまのところ、買うレースはありません。締め切りが近づくとオッズが動いて出てくることがあります。'),
-      h('ul', { className: 'ranking' }, rows.map(({ source: x, stars, near: close }) => h('li', null, button([
-        h('b', { className: stars.length ? 'grade g6' : 'grade' }, stars.length ? '★' : 'あと少し'),
-        h('span', null, raceLabel(x.race), h('small', null, cards[raceId(x.race)]?.info?.start ?? ''), h('small', { className: 'horses' }, `複勝 ${nums(stars.length ? stars : close.map((y) => y.num))}`)),
-        h('b', null, formatEv(Math.max(...(stars.length ? x.live.slips.filter((y) => y.type === 'place') : close).map((y) => y.ev)))),
-        phaseLabel(livePhase(startOf(x.race, cards), now))], () => actions.chooseRace(x.race), 'rank')))),
-      today.races > 0 && h('p', { className: 'sum' }, `きょうの★: ${today.races}点で的中${today.hits}、${yen(today.staked)} → `, h('b', null, yen(today.back))),
-    ].filter(Boolean);
+      ...(shown === 'place' ? [heading('直前モデル'),
+        h('p', null, count ? '★のレースを、発走の10分前から投票の用意をして、3分前に決まった内容で買ってください。' : 'いまのところ、買うレースはありません。締め切りが近づくとオッズが動いて出てくることがあります。')]
+        : [heading('開発者風の単勝'), h('p', null, `再現した直前予想で、単勝の期待値が${formatEv(live.RIVAL.line)}以上の馬です。買い目には入れていません。`)]),
+      tabs(),
+      h('ul', { className: 'ranking' }, rows.map(({ race, star, bets }) => h('li', null, button([
+        h('b', { className: star ? 'grade g6' : 'grade' }, star ? '★' : 'あと少し'),
+        h('span', null, raceLabel(race), h('small', null, cards[raceId(race)]?.info?.start ?? ''), h('small', { className: 'horses' }, `${shown === 'place' ? '複勝' : '単勝'} ${bets.map((y) => y.num).join('・')}番`)),
+        h('b', null, formatEv(Math.max(...bets.map((y) => y.ev)))),
+        phaseLabel(livePhase(startOf(race, cards), now))], () => actions.chooseRace(race), 'rank')))),
+      shown === 'place' && today.races > 0 && h('p', { className: 'sum' }, `きょうの★: ${today.races}点で的中${today.hits}、${yen(today.staked)} → `, h('b', null, yen(today.back))),
+      formNote(next, actions),
+    ];
   }
 
   function draw(next, sources, now = Date.now()) {
@@ -315,7 +375,7 @@ function livePanel(actions, state) {
     const shares = ['place', 'exacta', 'trifecta'].filter((type) => PACES[settings.pace][type])
       .map((type) => `${TYPES[type].label}に${type === 'place' ? '資金の' : ''}${+(PACES[settings.pace][type] * 100).toFixed(2)}%(${yen(stakes[type])}${type === 'place' ? '' : 'まで'})`);
     note.textContent = `★1頭につき、${shares.join('、')}。結果が出るたびに資金も金額も自動で変わります。実際の残高と違うときは書き直してください。`;
-    body.replaceChildren(...(next.scope === 'all' ? every(next, list, now) : one(next, list[0], now)));
+    body.replaceChildren(...(next.scope === 'all' ? every(next, list, now) : one(next, list[0], now)).filter(Boolean));
   }
   return { panel, draw };
 }
@@ -512,6 +572,7 @@ function starRecord({ lives, settings }) {
   const mine = tally(rows);
   const of = (type, list = rows) => tally(list.filter((x) => x.type === type));
   const trial = rivalRows(all);
+  const rebuilt = rivalRows(all.filter((x) => x.formed)); // 前の版の記録は、混ぜただけの計算だったので入れない
   const ended = all.filter((x) => x.end?.length);
   const fixed = ended.flatMap((x) => x.slips.filter((y) => y.type === 'place').map((y) => y.ev));
   const starred = entries.filter(([, x]) => x.slips.length).slice(0, 100);
@@ -520,8 +581,8 @@ function starRecord({ lives, settings }) {
       ? `いまの資金は${yen(fundsNow(settings, lives))}です。${of('place').races ? `この点数だと、運だけで回収率が±${Math.round(200 / Math.sqrt(of('place').races))}%くらい動きます。` : ''}`
       : 'まだ結果がありません。発走3分前に決まった★を自動で記録し、払戻が出ると答え合わせをします。買わずに見ているだけでも記録されます。')),
     sheet(['点数', '的中率', '回収率', '収支'], [totalRow('★の複勝', of('place')), totalRow('★の馬単', of('exacta')), of('trifecta').races > 0 && totalRow('★の3連単', of('trifecta')), totalRow('★の合計', mine),
-      totalRow('3連単の試し', of('trifecta', trial)), totalRow('開発者風の単勝', of('win', trial))].filter(Boolean)),
-    h('div', { className: 'block' }, h('p', null, `「3連単の試し」は、★の3連単${live.FORMS[0].points}点を、買っても買わなくても100円ずつ買ったことにした参考です。「開発者風の単勝」は、オッズ6割・前日予想4割で混ぜた勝率×単勝オッズが${live.RIVAL.line.toFixed(2)}以上の馬を、100円ずつ買ったことにした参考です。混ぜる割合は開発者の画像からの推定で、公表されたものではありません。`)),
+      totalRow('3連単の試し', of('trifecta', trial)), totalRow('開発者風の単勝', of('win', rebuilt))].filter(Boolean)),
+    h('div', { className: 'block' }, h('p', null, `「3連単の試し」は、★の3連単${live.FORMS[0].points}点を、買っても買わなくても100円ずつ買ったことにした参考です。「開発者風の単勝」は、開発者の直前予想を再現した勝率×単勝オッズが${live.RIVAL.line.toFixed(2)}以上の馬を、100円ずつ買ったことにした参考です。式は公開された画像からの推定で、公表されたものではありません。`)),
     fixed.length > 0 && h('div', { className: 'block' }, h('p', null, `★の期待値は、決めたとき平均${formatEv(mean(fixed))}、締め切り後の最終オッズでは平均${formatEv(mean(ended.flatMap((x) => x.end)))}でした(${fixed.length}点)。`)),
     starred.length > 0 && h('div', { className: 'block' }, h('ul', { className: 'results' }, starred.map(([id, x]) => {
       const back = x.result?.slips.reduce((n, y) => n + y.back + y.refund, 0);
@@ -529,10 +590,10 @@ function starRecord({ lives, settings }) {
         h('span', null, yen(costOf(x.slips))), h('b', null, !x.result ? '結果待ち' : back ? yen(back) : 'はずれ'));
     }))),
     h('div', { className: 'block' }, h('h3', null, '過去のレースで試した★の成績'), h('p', null,
-      `${live.PAST.races}で、最終オッズでの期待値が100%以上だった馬を全部買ったことにした結果です。「初めてのレース」は、買い方を決めてから初めて調べた分です。`), h('p', null,
-      '実際は発走3分前のオッズで決めるので、これより下がります。オッズが3〜5%ずれるとして計算し直すと、★(105%以上)の回収率は平均で、複勝106%・馬単113%・3連単117%でした。')),
+      `${live.PAST.races}で、最終オッズで計算しても★になった馬を全部買ったことにした結果です。馬ごとの足し引きは、それより前の成績だけから学ばせた重みで計算しています。「うち増えた馬」は、足し引きをしなければ★にならなかった馬です。`), h('p', null,
+      '実際は発走3分前のオッズで決めるので、これより下がります。オッズが3〜5%ずれるとして計算し直すと、回収率は平均で、複勝103〜106%・馬単106〜115%・3連単112〜121%でした。')),
     sheet(['点数', ...PAST_HEADS], live.PAST.rows.map(pastRow)),
-    h('div', { className: 'block' }, h('p', null, '3連単は、★の馬を1着に固定し、勝ちそうな順に2着へ3頭、3着へ6頭を置いた場合です。当たるのは5〜6回に1回で、26回続けてはずれたこともあります。半年ごとに見ると、100%を下回った時期もありました。')),
+    h('div', { className: 'block' }, h('p', null, '3連単は、★の馬を1着に固定し、勝ちそうな順に2着へ3頭、3着へ6頭を置いた場合です。当たるのは7回に1回くらいで、26回続けてはずれたこともあります。半年ごとに見ると、100%を下回った時期もありました。')),
     h('div', { className: 'block' }, h('p', null, '同じ馬からほかの券種を買った場合。100%前後にとどまったので、買い目には入れていません。')),
     sheet(['点数', ...PAST_HEADS], live.PAST.others.map(pastRow)),
   ];
@@ -635,7 +696,7 @@ export function studyView(root, actions) {
     h('p', null, `${longDate(LEARNED)}より後のレースは、買い方を決めるのに使っていません。決めたあとの答え合わせに取っておけるよう、はじめは外してあります。`));
   const results = h('div');
   root.append(h('div', { className: 'block study' }, h('h2', null, '過去のオッズで確かめる'),
-    h('p', null, 'JRA-VAN に残っている約1年分の確定オッズと払戻、発走前のオッズの動きを取り、「その時刻のオッズで決めて買っていたらどうなったか」を計算します。前日予想は混ぜず、オッズだけで決めます。'),
+    h('p', null, 'JRA-VAN に残っている約1年分の確定オッズと払戻、発走前のオッズの動きを取り、「その時刻のオッズで決めて買っていたらどうなったか」を計算します。前日予想と馬ごとの足し引きは入れず、オッズだけで決めます。'),
     status, bar, h('div', { className: 'row' }, start, hurry, stop), about), results);
   let drawn = null;
   return ({ study, server, settings, remaining }) => {
@@ -950,7 +1011,8 @@ export function settingsView(root, actions, state) {
     h('div', { className: 'setting' }, h('label', { className: 'check' }, awake, '表示中は画面を消灯しない'),
       'wakeLock' in navigator ? null : h('p', null, 'iPhone では使えません。iPhone の「設定 → 画面表示と明るさ → 自動ロック」を「なし」にしてください。')),
     h('div', { className: 'guide' }, h('h2', null, '数字の見かた'), h('ul', null, [
-      `★(直前モデル)は、3着以内に来る確率に比べて複勝が高く付いている馬です。確率は単勝オッズ9割・前日予想1割で出し、期待値${formatEv(live.LINE)}以上に付けます。過去のレースで、期待値の計算どおりに戻ってきた買い方です。`,
+      `★(直前モデル)は、3着以内に来る確率に比べて複勝が高く付いている馬です。確率は、単勝オッズ9割・前日予想1割で混ぜ、過去1年の成績から馬ごとに足し引きして出します。期待値${formatEv(live.LINE)}以上に付けます。`,
+      '馬ごとの足し引きは、単勝オッズが見落としている分です。時計のわりに着順が悪かった馬は足し、着順がよいだけの馬・牝馬・年上の馬・重い斤量の馬は引きます。重みは、公表されている過去の成績から学ばせました。',
       '★は発走3分前に決まり、そのあとは変わりません。馬単は、★の馬を1着に固定して、勝ちそうな順に3頭へ流します。',
       `賭け方で「標準+3連単」を選ぶと、★の馬を1着に固定した3連単も出ます。${live.FORMS.map((x) => `資金${comma(x.points * 100 / PACES.triple.trifecta)}円からは2着${x.seconds}頭・3着${x.thirds}頭の${x.points}点`).reverse().join('、')}です。`,
       `賭ける額は、いまの資金に対する割合です(控えめ: 複勝1%、標準: 複勝2%+馬単0.5%、標準+3連単: さらに3連単0.5%、攻め: 複勝3%+馬単1%)。当たって資金が増えれば次の額も増え、減れば小さくなります。割合を上げたり3連単を足したりしても、増え方はあまり変わらず、途中の落ち込みが大きくなります。`,

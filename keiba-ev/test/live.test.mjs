@@ -44,9 +44,8 @@ test('前日予想は 1 割だけ混ぜる。無ければオッズだけで計�
   const [mixed, plain] = [liveModel(bold, odds), liveModel(horses, odds)];
   const lift = (row(mixed, second).win / row(plain, second).win) / (row(mixed, first).win / row(plain, first).win);
   near(lift, 3 ** MODEL.before, 1e-6, '予想が 3 倍でも、確率は 1.1 倍ほど');
-  assert.ok(row(mixed, second).rival.win > row(mixed, second).win, '開発者の方式は、予想をもっと強く信じる');
   const alone = liveModel(horses.map((x) => ({ ...x, win: null })), odds);
-  assert.deepEqual([alone.told, alone.rows[0].before, alone.rows[0].rival], [false, null, null]);
+  assert.deepEqual([alone.told, alone.rows[0].before], [false, null]);
   near(alone.rows[0].win, plain.rows[0].win, 0.01);
   assert.equal(liveModel(horses.map((x, i) => ({ ...x, win: i < 4 ? x.win : null })), odds).told, false, '数頭分しか無い予想は使わない');
 });

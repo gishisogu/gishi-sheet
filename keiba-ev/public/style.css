@@ -197,12 +197,17 @@ select, input, textarea {
 .field .price { font-size: 14px; }
 .field .ev { font-size: 15px; white-space: nowrap; }
 .field small { font-size: 12px; color: var(--dim); }
+.field .why { grid-column: 1 / -1; line-height: 1.45; text-align: left; }
+.field .why span { white-space: nowrap; }
 .bar { grid-column: 1 / 5; position: relative; height: 8px; border-radius: 0 4px 4px 0; background: var(--tint); }
 .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 0 4px 4px 0; background: var(--mark); }
 .field .star .bar i { background: var(--go); }
 .bar u { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--ink); box-shadow: 0 0 0 1px var(--card); }
 .field + .button { margin-top: 8px; }
 .panel .legend { margin-top: 10px; font-size: 12px; }
+.panel .legend + .legend { margin-top: 5px; }
+.legend .button { display: block; margin-top: 6px; color: var(--ink); }
+.panel .switch { margin: 14px 0 0; }
 .money { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .money label { margin: 0; }
 .money :is(input, select) { width: 100%; min-width: 0; margin: 4px 0 0; }

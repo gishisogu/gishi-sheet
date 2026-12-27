@@ -158,12 +158,14 @@ test('過去の成績と時系列オッズ: 要る種別だけを読み、壊れ
   assert.deepEqual([none.status, errorOf(none).code], [404, '-1']);
 
   // iPhone(このパソコン以外)からは、取り始めることも、結果を書き換えることもできない。見るだけ
-  const post = (from, body, headers = {}) => fetch(`${from}/api/study`, { method: 'POST', body, headers }).then((r) => r.status);
+  const post = (from, body, headers = {}, what = 'study') => fetch(`${from}/api/${what}`, { method: 'POST', body, headers }).then((r) => r.status);
+  const kept = (from) => Promise.all(['study', 'form'].map(async (what) => (await fetch(`${from}/api/${what}`)).json()));
   const here = `http://127.0.0.1:${app.port}`;
   const [lan] = JSON.parse((await app.get('/api/status')).body).lan;
-  assert.equal((await app.get('/api/study')).body.toString(), '{}');
-  assert.deepEqual([await post(here, '{"note":"結果"}'), await post(here, '{}', { origin: 'http://evil.example' }), await post(lan, '{}')], [200, 403, 403]);
-  assert.deepEqual(await (await fetch(`${lan}/api/study`)).json(), { note: '結果' });
+  assert.deepEqual(await kept(here), [{}, {}]);
+  assert.deepEqual([await post(here, '{"note":"結果"}'), await post(here, '{"note":"成績の表"}', {}, 'form')], [200, 200]);
+  assert.deepEqual([await post(here, '{}', { origin: 'http://evil.example' }), await post(lan, '{}'), await post(lan, '{}', {}, 'form')], [403, 403, 403]);
+  assert.deepEqual(await kept(lan), [{ note: '結果' }, { note: '成績の表' }]);
   for (const path of ['past?from=20261221&to=20261224', 'trend?race=202612200611']) assert.equal((await fetch(`${lan}/api/${path}`)).status, 403);
 
   app.stop(); // 閉じて開き直しても、取った分と結果は残っている
@@ -173,7 +175,7 @@ test('過去の成績と時系列オッズ: 要る種別だけを読み、壊れ
   rmSync(join(app.jv, '32/0B41_202612200611.bin'));
   assert.equal((await bytesOf(again, '/api/trend?race=202612200611')).length, 2 * 962);
   assert.equal(logOf(again).match(/JVOpen/g).length, opens);
-  assert.deepEqual(JSON.parse((await again.get('/api/study')).body), { note: '結果' });
+  assert.deepEqual(await kept(`http://127.0.0.1:${again.port}`), [{ note: '結果' }, { note: '成績の表' }]);
   again.stop();
 });
 

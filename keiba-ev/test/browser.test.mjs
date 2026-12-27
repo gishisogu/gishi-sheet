@@ -4,15 +4,17 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { after, before, beforeEach, test } from 'node:test';
 import { TYPES, evaluate } from '../public/lib/engine.js';
-import { parseOdds } from '../public/lib/jv.js';
+import { VERSION as FORM, buildForm, readResults } from '../public/lib/form.js';
+import { parseDay, parseOdds } from '../public/lib/jv.js';
 import { liveModel } from '../public/lib/live.js';
 import { planRace } from '../public/lib/plan.js';
-import { VERSION } from '../public/lib/past.js';
+import { VERSION, weeksOf } from '../public/lib/past.js';
 import { parseRaceId, raceId } from '../public/lib/race.js';
 import { SITE, blogPage, topPage } from './blog.mjs';
 import { dayRecords, oddsRecords, payoutRecord, settledRecords, trendRecords } from './jvdata.mjs';
 import { makeMarket, videoField } from './market.mjs';
 import { NOT_YET, problem, startMockPc } from './mock-pc.mjs';
+import { weekResults } from './year.mjs';
 
 let engine; // BROWSER=webkit で、iPhone の Safari と同じ種類のブラウザになる
 try {
@@ -89,7 +91,7 @@ const site = {
     return oddsRecords(parseRaceId(id), marketOf(parseRaceId(id), mine ? site.shift : 0).odds, { time: `1226${site.time}`, ...(mine && { kind: site.kind, scratched: site.scratched, only: site.only }) });
   },
   page: async (url) => (await site.hold, site.down) ?? pages.get(url) ?? problem(502, 'http', 'ページを読めません(HTTP 404)。'),
-  past: (from) => (PAST[from] ? settledRecords(PAST[from], { names: LETTERS.split(''), odds: market.odds, paid: { win: { 2: 3.2 }, place: { 2: 1.9 }, exacta: { '2-4': 12 } } }) : NOT_YET),
+  past: (from) => (site.year ? weekResults(WEEKS.find((x) => x.from === from).first) : PAST[from] ? settledRecords(PAST[from], { names: LETTERS.split(''), odds: market.odds, paid: { win: { 2: 3.2 }, place: { 2: 1.9 }, exacta: { '2-4': 12 } } }) : NOT_YET),
   trend: (id) => trendRecords(parseRaceId(id), [['1539', market.odds], ['1541', { ...market.odds, place: { ...market.odds.place, 2: market.odds.place[2].map((x) => x * 1.4) } }]]),
 };
 /** 3 場 12 レースの、本物と同じ大きさの開催日。 */
@@ -102,6 +104,7 @@ const fullDay = (date, tracks) => Buffer.concat(tracks.flatMap((track) => Array.
 /** 過去のデータとして届くレース。10 月の 2 週と、買い方を決めたあとの 1 週。 */
 const PAST = Object.fromEntries([['20261005', '20261004'], ['20260928', '20260927'], ['20261221', '20261220']].map(([from, date]) => [from, { ...race(6, 11), date }]));
 const market = makeMarket(field);
+const WEEKS = weeksOf(TODAY);
 
 let browser;
 let pc;
@@ -155,7 +158,7 @@ before(async () => {
 });
 beforeEach(() => {
   Object.assign(site.status, { version: '3', local: true, lan: ['http://192.168.1.23:8787'], away: [] });
-  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, study: null, allow: null, results: {}, plain: false, jump: null, star: {}, full: null, hold: null, requests: [] });
+  Object.assign(site, { shift: 0, time: '1459', kind: '1', scratched: [], only: null, fail: null, closed: null, broken: null, down: null, study: null, form: null, year: false, allow: null, results: {}, plain: false, jump: null, star: {}, full: null, hold: null, requests: [] });
   errors = [];
 });
 after(async () => {
@@ -355,7 +358,7 @@ test('直前モデル: 複勝の付きすぎた馬に★を付け、発走 3 分
   assert.match(await text('.stars .record tbody tr:nth-child(3)'), new RegExp(`^★の合計\\s+2\\s+100.0%\\s+${rateText(back / 7500)}\\s+\\+${(back - 7500).toLocaleString('ja-JP')}円$`));
   assert.match(await text('.stars .record tbody tr:nth-child(4)'), /^3連単の試し\s+1\s+100\.0%\s+470%\s+\+5,550円$/, '買っていないので、合計と資金には入れない');
   assert.match(await text('.stars .record tbody tr:nth-child(5)'), /^開発者風の単勝\s/);
-  assert.match(await text('.stars'), /オッズ6割・前日予想4割で混ぜた勝率×単勝オッズが1\.10以上の馬を、100円ずつ買ったことにした参考です。混ぜる割合は開発者の画像からの推定で、公表されたものではありません/);
+  assert.match(await text('.stars'), /開発者の直前予想を再現した勝率×単勝オッズが1\.10以上の馬を、100円ずつ買ったことにした参考です。式は公開された画像からの推定で、公表されたものではありません/);
   assert.match(await text('.stars'), new RegExp(`いまの資金は${(300_000 + back - 7500).toLocaleString('ja-JP')}円です`));
   await until('.stars', `決めたとき平均${rateText(kept.slips[0].ev)}、締め切り後の最終オッズでは平均${ev(modelNow())}`);
   await page.reload();
@@ -603,6 +606,7 @@ test('表の貼り付けと、数字の手直しで計算できる。直した�
 test('過去のオッズで確かめる: レース中は待ち、閉じても続きから進み、結果は iPhone にも出る', options, async () => {
   const status = '.study > [role=status]';
   const reads = () => site.requests.filter((x) => /past|trend/.test(x)).length;
+  site.form = JSON.stringify({ version: FORM, week: WEEKS[0].from, horses: {}, rides: {} }); // 馬ごとの足し引きの分は、もう読んである
   await openRace();
   await show('record');
   assert.match(await text(status), /^はじめは1時間前後かかる見込みです。/);
@@ -645,6 +649,65 @@ test('過去のオッズで確かめる: レース中は待ち、閉じても続
   await until(status, '^パソコンで計算した結果です。$');
   assert.match(await table(1), /複勝\s+3\s/);
   assert.equal(await page.locator('.study button:visible, .study select:visible').count(), 0, '始めるのはパソコンだけ');
+  assert.deepEqual(errors, []);
+});
+
+test('馬ごとの足し引き: 過去 1 年の成績を読んで★に入れ、開発者風の単勝を、できかたと一緒に見せる。iPhone はできた表を使う', options, async () => {
+  const r = race(6, 11);
+  const reads = () => site.requests.filter((x) => x.includes('/api/past')).length;
+  const tab = (label) => page.click(`[aria-label=馬の一覧] >> text=${label}`);
+  const rows = () => page.locator('.live .field li:not(.head)').evaluateAll((all) => all.map((x) => [+x.querySelector('.n').textContent, parseFloat(x.querySelector('small').textContent), x.className === 'star']));
+  const round = (p) => +(p * 100).toFixed(p < 0.01 ? 2 : 1);
+  site.year = true;
+  const form = { ...buildForm(WEEKS.flatMap(({ first }) => readResults(weekResults(first)))), week: WEEKS[0].from };
+  const { info, horses } = parseDay(site.day(TODAY)).find((x) => raceId(x.race) === ID);
+  const [told, odds] = inputs(r);
+  const model = liveModel(horses.map((x, i) => ({ ...x, ...told[i] })), odds, { race: { ...r, ...info }, form });
+  const rivals = model.rows.toSorted((x, y) => y.rival.win - x.rival.win);
+  const [star, ...others] = rivals.filter((x) => x.rival.star).map((x) => x.num);
+  assert.deepEqual([star, others, liveModel(told, odds).formed], [2, [], false]);
+
+  await openRace(); // 15:00。まだレース中なので、読まずに待つ
+  await until('.live', '過去1年の成績は、レース中はオッズの更新を優先するので、16:15ごろから読みます');
+  await tab('単勝');
+  assert.match(await text('.live'), /過去1年の成績がそろうと、ここに出ます。/);
+  assert.equal(reads(), 0);
+  await page.click('text=いますぐ読む');
+  await pass(20);
+  await until('.live .field', '前日');
+  assert.equal(reads(), WEEKS.length);
+  assert.deepEqual(JSON.parse(site.form), JSON.parse(JSON.stringify(form)));
+  assert.deepEqual(await rows(), rivals.slice(0, 8).map((x) => [x.num, round(x.rival.win), x.num === star]));
+  assert.match(await text('.live .field .star'), /★112%\s+26\.7%\s+前日27\.3%・オッズと混ぜて22\.1%・調整\+21% 騎手\+21 人気−10 着順\+9 時計−1$/);
+  assert.doesNotMatch(await text('.live'), /読みます|読んでいます/);
+  await tab('複勝');
+  assert.deepEqual(await rows(), model.rows.slice(0, 8).map((x) => [x.num, round(x.place), false]));
+  assert.match(await text('.live .legend'), /単勝オッズ9割・前日予想1割に、過去1年の成績からの足し引きを加えて計算しています。/);
+  await page.click('text=全レース');
+  await tab('単勝');
+  assert.match(await text('.live h2'), /レース\s*開発者風の単勝$/);
+  assert.match(await page.locator('.live .rank', { hasText: '中山11R' }).innerText(), new RegExp(`単勝 ${star}番\\s+112%`));
+
+  await page.clock.fastForward(42 * 60_000); // 15:42。買い目が決まり、払戻が出たら、参考の成績に付く
+  await pass(75);
+  assert.deepEqual(await page.evaluate((id) => { const { formed, rival } = JSON.parse(localStorage['keiba-ev-live'])[id]; return [formed, rival]; }, ID), [true, [{ type: 'win', num: star, stake: 100 }]]);
+  site.kind = '4';
+  site.results = { [ID]: { win: { [star]: 4.2 }, place: { [star]: 1.9 }, bracket: { '1-1': 9 } } };
+  await page.clock.fastForward(12 * 60_000);
+  await pass(65);
+  await show('record');
+  await until('.stars', '開発者風の単勝1100.0%420%\\+320円');
+
+  Object.assign(site, { requests: [], results: {}, kind: '1' });
+  site.status.local = false;
+  await open();
+  await until('#race', '\\d+R');
+  await tab('単勝');
+  await until('.live .field', '前日');
+  assert.equal(site.requests.filter((x) => /past|POST/.test(x)).length, 0, 'iPhone は読むだけ');
+  site.form = null;
+  await open();
+  await until('.live', '過去1年の成績がまだありません。パソコンの画面が読み終えると、ここにも出ます。');
   assert.deepEqual(errors, []);
 });
 

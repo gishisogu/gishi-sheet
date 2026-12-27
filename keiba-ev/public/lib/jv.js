@@ -63,6 +63,15 @@ export function records(bytes) {
   return out;
 }
 
+const LEVELS = { A: 8, B: 7, C: 6, 701: 0, 702: 1, 703: 1, '005': 2, '010': 3, '016': 4 };
+/** レースの条件(RA から)。surface は芝 0・ダート 1・障害 2、level は格で、新馬 0・未勝利 1・1〜3勝クラス 2〜4・オープン 5・GⅢ 6・GⅡ 7・GⅠ 8。 */
+export function conditionOf(r) {
+  const code = +r.text(706, 2);
+  return { surface: code >= 51 ? 2 : code >= 23 ? 1 : 0, distance: +r.text(698, 4), level: LEVELS[r.text(615, 1)] ?? LEVELS[r.text(635, 3)] ?? 5 };
+}
+/** 出走馬(SE から)。id は血統登録番号、sex は牡 1・牝 2・せん 3、load は負担重量(kg)、jockey は騎手コード。 */
+export const runnerOf = (r) => ({ id: r.text(31, 10), sex: +r.text(79, 1), age: +r.text(83, 2), load: +r.text(289, 3) / 10, jockey: r.text(297, 5) });
+
 const clock = (hhmm) => (/^([01]\d|2[0-3])[0-5]\d$/.test(hhmm) && hhmm !== '0000' ? `${+hhmm.slice(0, 2)}:${hhmm.slice(2)}` : null);
 function course(code, distance) {
   const kind = code >= 10 && code <= 22 ? '芝' : code >= 23 && code <= 29 ? 'ダート' : code >= 51 && code <= 59 ? '障害' : '';
@@ -107,6 +116,7 @@ export function parseDay(bytes) {
         grade: GRADES[r.text(615, 1)] ?? null,
         start: clock(r.text(874, 4)),
         course: course(+r.text(706, 2), +r.text(698, 4)),
+        ...conditionOf(r),
       };
     } else if (r.type === 'HR') {
       entry.payouts = r.kind === '1' || r.kind === '2' ? payouts(r) : null;
@@ -114,7 +124,7 @@ export function parseDay(bytes) {
       const num = +r.text(29, 2);
       if (!(num >= 1 && num <= 18)) continue; // 枠順が決まる前
       if (r.kind === '0') entry.byNumber.delete(num);
-      else entry.byNumber.set(num, { num, frame: +r.text(28, 1) || null, name: r.name(41, 36), scratched: /[123]/.test(r.text(332, 1)) });
+      else entry.byNumber.set(num, { ...runnerOf(r), num, frame: +r.text(28, 1) || null, name: r.name(41, 36), scratched: /[123]/.test(r.text(332, 1)) });
     }
   }
   return [...races.values()].map(({ byNumber, ...entry }) => ({ ...entry, horses: [...byNumber.values()].sort((a, b) => a.num - b.num) }))

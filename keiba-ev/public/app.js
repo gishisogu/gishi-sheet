@@ -7,6 +7,7 @@ import {
 } from './lib/board.js';
 import { fundsNow, stakesFor } from './lib/bankroll.js';
 import { STERN4, evaluate } from './lib/engine.js';
+import { createGather, isCurrent, isUsable } from './lib/gather.js';
 import { decodeHtml } from './lib/html.js';
 import { parseDay, parseOdds } from './lib/jv.js';
 import { entryOf, judge, judgeLive, planOf, trim } from './lib/ledger.js';
@@ -50,6 +51,7 @@ const state = {
   cards: {}, // レースごとの出馬表(確定したレースは払戻も)
   cardsError: null,
   asking: true, // きょうとあすの開催を調べている間
+  form: null, // 馬ごとの足し引きに使う、過去 1 年の成績の表
   records: readStore(RECORDS), // レースごとの、発走前に決めた枠連と結果
   lives: readStore(LIVES), // レースごとの、発走前に決めた直前モデルの買い目と結果
   race: null,
@@ -248,8 +250,11 @@ function decide(race, snapshot, at, { result }) {
 
 const isJump = (card) => Boolean(card?.info?.course?.startsWith('障害'));
 
-/** 直前モデル。予想が無いレースと、別のレースの予想らしいときは、オッズだけで計算する。 */
-const modelOf = (race, snapshot, matched) => liveModel(matched && !matched.blocked ? matched.horses : snapshot.horses, snapshot.odds, { jump: isJump(state.cards[raceId(race)]) });
+/** 直前モデル。予想が無いレースと、別のレースの予想らしいときは、オッズだけで計算する。出馬表か過去の成績が無ければ、馬ごとの足し引きはしない。 */
+function modelOf(race, snapshot, matched) {
+  const card = state.cards[raceId(race)];
+  return liveModel(matched && !matched.blocked ? matched.horses : snapshot.horses, snapshot.odds, { jump: isJump(card), race: card?.info && { ...race, ...card.info }, form: state.form });
+}
 
 /** 直前モデルの買い目。発走 3 分前を過ぎて最初に届いたオッズ(at に取得)で決めて記録し、あとは見積もりだけを直す。発走したら、最後のものを残す。 */
 function decideLive(race, snapshot, at, matched) {
@@ -405,8 +410,9 @@ async function racingUntil() {
   return starts.length && Date.now() > Math.min(...starts) - 30 * 60_000 && Date.now() < end ? end : null;
 }
 
+const loadPast = async (path) => (await api(path, { signal: AbortSignal.timeout(300_000) })).bytes;
 const past = createStudy({
-  load: async (path) => (await api(path, { signal: AbortSignal.timeout(300_000) })).bytes,
+  load: loadPast,
   save: (data) => api('/api/study', { method: 'POST', body: JSON.stringify(data) }).catch(() => {}),
   today: todayJst,
   hold: racingUntil,
@@ -428,9 +434,36 @@ function startStudy(options) {
   });
 }
 
+/* ---------- 馬ごとの足し引きに使う成績 ---------- */
+
+const gathering = createGather({
+  load: loadPast,
+  save: (form) => api('/api/form', { method: 'POST', body: JSON.stringify(form) }).catch(() => {}),
+  today: todayJst,
+  hold: racingUntil,
+  changed: () => render(),
+});
+state.gather = gathering.gather;
+
+function useForm(form) {
+  if (!isUsable(form) || form.week === state.form?.week) return;
+  state.form = form;
+  recompute();
+}
+
+/** 過去 1 年の成績の表をそろえる。パソコンに置いてあるものを読み、無いか古ければ、パソコンの画面が作り直す(同じパソコンの 2 つの画面が、同時に作らないようにする)。 */
+async function gatherForm(options) {
+  if (gathering.gather.running) return gathering.start(options);
+  useForm(JSON.parse(new TextDecoder().decode((await api('/api/form')).bytes)));
+  if (isCurrent(state.form, todayJst()) || !state.server.local) return;
+  await navigator.locks.request('form', { ifAvailable: true }, async (lock) => { if (lock) useForm(await gathering.start(options)); });
+  if (gathering.gather.error) formAt = Date.now() + 3600_000; // 何度も試し直したあとなので、間を空ける
+}
+
 let phases = '';
 let resultsAt = 0; // 結果とパソコン側の様子を次に調べる時刻
 let cardsAt = Infinity; // レース表の出馬表を次に読む時刻
+let formAt = Infinity; // 過去の成績の表を次に確かめる時刻
 const isHidden = () => document.visibilityState !== 'visible';
 
 /** パソコン側の様子を聞く。新しい版に入れ替わっていたら、開いたままの画面も読み直す(文字を入れている間は待つ)。 */
@@ -464,6 +497,10 @@ function tick() {
   if (now >= cardsAt && (state.snapshot || state.error || !state.race)) { // はじめは、見ているレースのオッズを先に取る
     cardsAt = now + 15 * 60_000;
     loadCards();
+  }
+  if (now >= formAt) {
+    formAt = now + 10 * 60_000;
+    if (!isCurrent(state.form, todayJst(now))) gatherForm().catch(() => {});
   }
   if (state.loading) return;
   const late = state.nextAt && now >= state.nextAt;
@@ -638,6 +675,7 @@ const actions = {
       render();
     }
   },
+  gatherForm: (options) => gatherForm(options).catch(() => {}),
   startStudy,
   stopStudy: past.stop,
   setStudyLimit: past.setLimit,
@@ -764,6 +802,7 @@ async function begin() {
   keepAwake();
   setInterval(tick, 1000);
   Promise.all([askServer(), loadStudy()]).then(() => {
+    formAt = 0;
     if (state.server.local && past.study.on && past.remaining().length) startStudy();
   }).catch(() => {});
   const today = todayJst();

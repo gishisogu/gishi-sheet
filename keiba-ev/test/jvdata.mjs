@@ -30,8 +30,10 @@ function blank(type, race, kind) {
   return { record, put };
 }
 
-/** 出馬表(RA と SE)。 */
-export function dayRecords(race, { name = 'テスト記念', short = '', grade = ' ', start = '1545', distance = 2000, track = 17, age = 11, cls = 703, names, scratched = [], kind = '2', count = names.length } = {}) {
+/**
+ * 出馬表(RA と SE)。horse(馬番) は、その馬の { id, sex, age, load, jockey } と、確定した成績なら { order, time, odds }(着順・走破タイム(秒)・単勝オッズ)。
+ */
+export function dayRecords(race, { name = 'テスト記念', short = '', grade = ' ', start = '1545', distance = 2000, track = 17, age = 11, cls = 703, names, scratched = [], kind = '2', count = names.length, horse = () => ({}) } = {}) {
   const ra = blank('RA', race, kind);
   ra.put(33, name, 60);
   ra.put(573, name, 20);
@@ -42,12 +44,15 @@ export function dayRecords(race, { name = 'テスト記念', short = '', grade =
   ra.put(698, pad(distance, 4));
   ra.put(706, pad(track));
   ra.put(874, start);
-  const horses = names.map((horse, i) => {
+  const horses = names.map((title, i) => {
     const se = blank('SE', race, kind);
     se.put(28, frameOf(i + 1, count));
     se.put(29, pad(i + 1));
-    se.put(41, horse, 36);
+    se.put(41, title, 36);
     se.put(332, scratched.includes(i + 1) ? 1 : 0);
+    const { id = `2022${pad(race.track)}${pad(race.number)}${pad(i + 1)}`, sex = 1, age = 4, load = 56, jockey = `010${pad(i + 1)}`, order = 0, time = 0, odds = 0 } = horse(i + 1);
+    for (const [at, value, size] of [[31, id, 10], [79, sex, 1], [83, age, 2], [289, Math.round(load * 10), 3], [297, jockey, 5], [335, order, 2],
+      [339, Math.floor(time / 60) * 1000 + Math.round((time % 60) * 10), 4], [360, Math.round(odds * 10), 4]]) se.put(at, pad(value, size), size);
     return se.record;
   });
   return Buffer.concat([ra.record, ...horses]);

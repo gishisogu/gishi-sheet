@@ -10,7 +10,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 export const problem = (status, code, error, setup = false) => ({ status, body: { error, code, setup } });
 export const NOT_YET = problem(404, '-1', 'データがまだありません。');
 
-/** site は { status, day(date), odds(raceId), page(url), past(from, to), trend(raceId), study(保存した検証の結果), allow(許可を付けたときの返事) }。関数が返すのは中身(Buffer か文字列)か problem()。あとで返すなら Promise。 */
+/** site は { status, day(date), odds(raceId), page(url), past(from, to), trend(raceId), study(保存した検証の結果), form(保存した成績の表), allow(許可を付けたときの返事) }。関数が返すのは中身(Buffer か文字列)か problem()。あとで返すなら Promise。 */
 export async function startMockPc(site) {
   site.requests = [];
   const answers = {
@@ -21,6 +21,7 @@ export async function startMockPc(site) {
     '/api/past': (q) => site.past(q.get('from'), q.get('to')),
     '/api/trend': (q) => site.trend(q.get('race')),
     '/api/study': (q, sent) => { if (sent) site.study = sent; return site.study ?? '{}'; },
+    '/api/form': (q, sent) => { if (sent) site.form = sent; return site.form ?? '{}'; },
     '/api/setup': () => '{}',
     '/api/allow': () => site.allow ?? '{}',
   };
